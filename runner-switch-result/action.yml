@@ -1,0 +1,99 @@
+name: Judge and notify the EC2 runner image switch
+description: >-
+  切替用 CodeBuild（runner-codebuild-run の status / exported）の結果から EC2_SWITCH を判定し、
+  保留による停止・last-good への戻し・戻せなかった・ラベル不明・切替ビルドの失敗を Slack へ通知する。
+  built-tag を渡したら（定時経路）切替が選んだタグ・経路との一致も照合し、違えば ec2-switch=mismatch に
+  して失敗する（verify・保留の対象を取り違えないため）。push 経路の EC2 タグは <SHA12>
+  なので built-tag を渡さない。
+
+inputs:
+  runbook-url:
+    description: Slack 通知に付ける戻し手順（runbook）の URL
+    required: true
+  label:
+    description: 'Slack の本文の接頭辞（どの経路の切替か）'
+    required: true
+  webhook-url:
+    description: 'Slack の Incoming Webhook URL（secrets から渡す。空なら送らない）'
+    required: true
+  status:
+    description: '切替ビルドの buildStatus'
+    required: true
+  exported:
+    description: '切替ビルドの exportedEnvironmentVariables（JSON）'
+    required: true
+  built-tag:
+    description: '定時経路で build したタグ'
+    required: false
+    default: ''
+  check-built-tag:
+    description: "'true' なら（定時経路）タグ・経路の一致を照合する。built-tag が空でも照合を飛ばさず mismatch にする"
+    required: false
+    default: 'false'
+
+outputs:
+  ec2-switch:
+    description: '切替の判定結果（照合に合わなければ mismatch）'
+    value: ${{ steps.judge.outputs.ec2-switch }}
+
+runs:
+  using: composite
+  steps:
+    - name: Judge the switch result
+      id: judge
+      if: ${{ always() }}
+      shell: bash
+      env:
+        STATUS: ${{ inputs.status }}
+        EXPORTED: ${{ inputs.exported }}
+        BUILT_TAG: ${{ inputs.built-tag }}
+        CHECK_BUILT_TAG: ${{ inputs.check-built-tag }}
+        RUNBOOK: ${{ inputs.runbook-url }}
+      run: |
+        set -euo pipefail
+        ex() { jq -r --arg k "$1" '.[$k] // ""' <<<"$EXPORTED"; }
+        EC2_SWITCH="$(ex EC2_SWITCH)" EC2_TAG="$(ex EC2_IMAGE_TAG)" EC2_PATH="$(ex EC2_PATH)" NEW_BASE="$(ex NEW_BASE_DIGEST)"
+        NEW_IMAGE="${BUILT_TAG:-このコミットのイメージ}"
+        MSG=""
+        # 戻し・ラベル不明は候補のタグを選ばない（EC2_IMAGE_TAG が空）ので、タグの照合より先に判定する。
+        case "$EC2_SWITCH" in
+          applied-unknown)
+            MSG="適用中の EC2 イメージのベースのラベルを読めないため、何も deploy せずに切替を止めました（${STATUS}）" ;;
+          rolled-back)
+            MSG="適用中の EC2 イメージのベースが保留中だったため、verify 済みの last-good へ戻しました。新しいイメージ ${NEW_IMAGE} には切り替えていません" ;;
+          rollback-failed | rollback-target-missing)
+            MSG="適用中の EC2 イメージのベースが保留中ですが、last-good へ戻せませんでした（${EC2_SWITCH}・${STATUS}）。人手で戻してください（<${RUNBOOK}|戻し手順>）" ;;
+          *)
+            if [ "$CHECK_BUILT_TAG" = true ] && { [ -z "$BUILT_TAG" ] || [ "$EC2_TAG" != "$BUILT_TAG" ] || [ "$EC2_PATH" != scheduled ]; }; then
+              # 切替は ECR の最新の <SHA12>-base* を選ぶ。build が作ったタグと違えば verify・保留の対象を取り違える。
+              MSG="切替が選んだ EC2 イメージ ${EC2_TAG}（${EC2_PATH}）が build したタグ ${BUILT_TAG} と一致しません。verify を行いません"
+              EC2_SWITCH="mismatch"
+            elif [ "$EC2_SWITCH" = held ]; then
+              MSG="新しい EC2 イメージ ${EC2_TAG} のベース ${NEW_BASE} が保留中のため切替を止めました"
+            elif [ "$STATUS" != "SUCCEEDED" ]; then
+              MSG="EC2 の切替ビルドが ${STATUS} で終わりました（EC2_SWITCH=${EC2_SWITCH}）"
+            elif [ -z "$EC2_SWITCH" ]; then
+              # push 経路で SUCCEEDED なのに exported を読めない: 黙ると未検証のイメージへの切替に気づけない。
+              MSG="切替ビルドは成功したが結果（exported）を読めず、verify・last-good の記録をしていません。EC2 が未検証のイメージに切り替わっている可能性があります。<${RUNBOOK}|戻し手順>を確認してください"
+            fi ;;
+        esac
+        echo "ec2-switch=${EC2_SWITCH}" >> "$GITHUB_OUTPUT"
+        # 入力由来の値を含むので、乱数の区切り文字を使う複数行形式で書く（改行による出力の注入を防ぐ）。
+        delim="MSG_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+        { echo "msg<<${delim}"; printf '%s\n' "${MSG}"; echo "${delim}"; } >> "$GITHUB_OUTPUT"
+
+    - name: Notify the switch result
+      if: ${{ always() && steps.judge.outputs.msg != '' }}
+      # 同じリポジトリの runner-slack-notify と同じ本体を呼ぶ（README「アクション同士の呼び出し」）。
+      shell: bash
+      env:
+        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        TEXT: ':warning: ${{ inputs.label }}: ${{ steps.judge.outputs.msg }}'
+        FAIL_ON_ERROR: 'true'
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+
+    - name: Fail on a mismatched switch
+      if: ${{ always() && steps.judge.outputs.ec2-switch == 'mismatch' }}
+      shell: bash
+      run: exit 1

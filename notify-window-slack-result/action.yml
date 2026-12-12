@@ -1,0 +1,187 @@
+name: Notify window Slack result
+description: >-
+  窓（定時の検証チェーン）の結果を Slack 用の payload に組み立てて webhook へ送る。payload の組み立ては同梱の window-notify-slack-payload.sh が行う。
+  全 success の日の要約は送らない。
+inputs:
+  webhook-url:
+    description: 'Slack の Incoming Webhook URL（secrets から渡す）'
+    required: true
+  preflight-result:
+    description: 'preflight job の result'
+    required: false
+    default: ''
+  changes-result:
+    description: 'changes job の result'
+    required: false
+    default: ''
+  ci-result:
+    description: 'ci job の result'
+    required: false
+    default: ''
+  deploy-result:
+    description: 'deploy job の result'
+    required: false
+    default: ''
+  test-result:
+    description: 'test job の result'
+    required: false
+    default: ''
+  e2e-scope:
+    description: 'E2E の実行範囲（通知文に出す）'
+    required: false
+    default: ''
+  mode-list:
+    description: '窓のモード一覧（full / light / burn-in 等。判定の切替に使う）'
+    required: true
+  backend-deploy-needed:
+    description: 'backend の deploy が必要だったか（true / false / 空）'
+    required: false
+    default: ''
+  cadence-skipped:
+    description: 'CI の頻度設定で窓を飛ばしたか（true / 空）'
+    required: false
+    default: ''
+  run-url:
+    description: '通知に付ける run の URL'
+    required: true
+  window-repo:
+    description: '窓を走らせたリポジトリ（owner/name）'
+    required: true
+  window-commit-sha:
+    description: '窓が検証したコミットの SHA'
+    required: true
+  window-last-green-sha:
+    description: '直近で成功した窓のコミット SHA（triage の範囲に使う）'
+    required: false
+    default: ''
+  window-server-url:
+    description: 'GitHub のサーバー URL（github.server_url）'
+    required: true
+  # 一部の窓だけが持つ per-job 内訳行（validate /
+  # csp-check / security-checks / lint-checks）。他の窓には該当ジョブが
+  # 無く、元コードにもこのブロック自体が存在しなかったため `include-breakdown: 'false'`
+  # （既定）のまま呼び出し、この5入力は使わない。
+  include-breakdown:
+    description: 'job ごとの内訳行を本文に含めるか'
+    required: false
+    default: 'false'
+  validate-result:
+    description: 'validate job の result'
+    required: false
+    default: ''
+  csp-check-result:
+    description: 'csp-check job の result'
+    required: false
+    default: ''
+  security-checks-result:
+    description: 'security-checks job の result'
+    required: false
+    default: ''
+  lint-checks-result:
+    description: 'lint-checks job の result'
+    required: false
+    default: ''
+  # trivy を security-checks から分けた観測 job で回す窓は、その結果を別に渡す。
+  # 空（既定）のときは security-checks の結果だけを表示する。
+  trivy-result:
+    description: 'trivy job の result'
+    required: false
+    default: ''
+  # webapi 単体シャッフル job の `toJSON(needs.<job>)`（result と
+  # outputs.seed / failed_files / repro_command）。呼ばない窓は空のまま（下で '{}' に倒す）。
+  webapi-shuffle:
+    description: '単体テストのシャッフル job の toJSON(needs.<job>)（空なら出さない）'
+    required: false
+    default: ''
+  rerun-workflow:
+    description: light 窓の通知で再実行のリンク先にするワークフローのファイル名
+    required: false
+    default: light-window.yaml
+  shuffle-workflow:
+    description: shuffle の失敗時に dispatch のリンク先にするワークフローのファイル名
+    required: false
+    default: _webapi-unit-shuffle.yaml
+  rebuild-workflow:
+    description: lint-checks 赤のときに案内するランナーイメージ再ビルドのワークフローのファイル名
+    required: false
+    default: runner-image.yaml
+
+runs:
+  using: composite
+  steps:
+    - name: Notify Slack
+      shell: bash
+      env:
+        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        PREFLIGHT_RESULT: ${{ inputs.preflight-result }}
+        CHANGES_RESULT: ${{ inputs.changes-result }}
+        CI_RESULT: ${{ inputs.ci-result }}
+        DEPLOY_RESULT: ${{ inputs.deploy-result }}
+        TEST_RESULT: ${{ inputs.test-result }}
+        E2E_SCOPE: ${{ inputs.e2e-scope }}
+        MODE_LIST: ${{ inputs.mode-list }}
+        BACKEND_DEPLOY_NEEDED: ${{ inputs.backend-deploy-needed }}
+        CADENCE_SKIPPED: ${{ inputs.cadence-skipped }}
+        RUN_URL: ${{ inputs.run-url }}
+        WINDOW_REPO: ${{ inputs.window-repo }}
+        RERUN_WORKFLOW: ${{ inputs.rerun-workflow }}
+        SHUFFLE_WORKFLOW: ${{ inputs.shuffle-workflow }}
+        REBUILD_WORKFLOW: ${{ inputs.rebuild-workflow }}
+        WINDOW_COMMIT_SHA: ${{ inputs.window-commit-sha }}
+        WINDOW_LAST_GREEN_SHA: ${{ inputs.window-last-green-sha }}
+        WINDOW_SERVER_URL: ${{ inputs.window-server-url }}
+        INCLUDE_BREAKDOWN: ${{ inputs.include-breakdown }}
+        VALIDATE_RESULT: ${{ inputs.validate-result }}
+        CSP_CHECK_RESULT: ${{ inputs.csp-check-result }}
+        SECURITY_CHECKS_RESULT: ${{ inputs.security-checks-result }}
+        LINT_CHECKS_RESULT: ${{ inputs.lint-checks-result }}
+        TRIVY_RESULT: ${{ inputs.trivy-result }}
+        # テスト結果は outputs.result（continue-on-error の step outcome）が正だが、採用するのは job の
+        # result が success のときだけ。セットアップ失敗・cancel で run step が skip されると
+        # outputs.result は空ではなく 'skipped' になり、そのまま使うと失敗が無音になるため、
+        # それ以外は job の result（failure / cancelled）を優先する。
+        WEBAPI_SHUFFLE_RESULT: ${{ (fromJSON(inputs.webapi-shuffle || '{}').result == 'success' && fromJSON(inputs.webapi-shuffle || '{}').outputs.result) || fromJSON(inputs.webapi-shuffle || '{}').result }}
+        WEBAPI_SHUFFLE_JOB_RESULT: ${{ fromJSON(inputs.webapi-shuffle || '{}').result }}
+        WEBAPI_SHUFFLE_SEED: ${{ fromJSON(inputs.webapi-shuffle || '{}').outputs.seed }}
+        WEBAPI_SHUFFLE_FAILED_FILES: ${{ fromJSON(inputs.webapi-shuffle || '{}').outputs.failed_files }}
+        WEBAPI_SHUFFLE_REPRO: ${{ fromJSON(inputs.webapi-shuffle || '{}').outputs.repro_command }}
+      run: |
+        curl_max_time=10
+        is_daily="false"
+        if payload_full="$(bash "$GITHUB_ACTION_PATH/../scripts/ci/notify/window-notify-slack-payload.sh")" && [ -n "$payload_full" ] \
+            && payload="$(printf '%s' "$payload_full" | jq -c '{text: .text}')" \
+            && is_daily="$(printf '%s' "$payload_full" | jq -r '.isDailySummary // false')"
+        then
+          : # payload / is_daily は条件式内で設定済み
+        else
+          echo "::warning::window-notify-slack-payload.sh failed or produced no output; sending a degraded fallback notification instead of silently dropping it" >&2
+          payload=$(printf '{"text":"%s Window notification degraded (payload generation failed)\\nrepo: %s\\nrun: %s"}' \
+            ':warning:' "${WINDOW_REPO}" "${RUN_URL}")
+          is_daily="false"
+        fi
+        if [ "${INCLUDE_BREAKDOWN}" = "true" ]; then
+          if [ -n "${TRIVY_RESULT}" ]; then
+            security_part="security-checks: ${SECURITY_CHECKS_RESULT:-n/a} / trivy: ${TRIVY_RESULT}"
+          else
+            security_part="security-checks: ${SECURITY_CHECKS_RESULT:-n/a}"
+          fi
+          breakdown_line="validate: ${VALIDATE_RESULT:-n/a} / csp-check: ${CSP_CHECK_RESULT:-n/a} / ${security_part} / lint-checks (shellcheck,shell-test-suite,runtime-version-drift): ${LINT_CHECKS_RESULT:-n/a}"
+          if payload_with_breakdown="$(printf '%s' "$payload" | jq --arg extra "$breakdown_line" -c '.text += "\n" + $extra')" \
+              && [ -n "$payload_with_breakdown" ]
+          then
+            payload="$payload_with_breakdown"
+          else
+            echo "::warning::failed to append per-job breakdown line to Slack payload; sending without it" >&2
+          fi
+        fi
+        # 全チェーン success の daily summary（と cadence スキップ日）は通知しない。
+        # 失敗・degraded は is_daily=false のまま同じ webhook へ送る。
+        if [ "$is_daily" = "true" ]; then
+          echo "Window succeeded (daily summary): Slack notification suppressed"
+          exit 0
+        fi
+        target_webhook="${SLACK_WEBHOOK_URL}"
+        if ! curl -sS --max-time "${curl_max_time}" -X POST -H 'Content-Type: application/json' \
+            -d "${payload}" "${target_webhook}"; then
+          echo "::warning::Slack notification delivery failed (webhook unreachable or rejected); window result itself is unaffected" >&2
+        fi

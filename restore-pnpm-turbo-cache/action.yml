@@ -1,0 +1,92 @@
+name: Restore pnpm + turbo caches
+description: >-
+  pnpm store と turbo cache を Actions cache から復元する。焼き込みイメージでは焼いた lockfile との鮮度チェックを行い、結果を output で返す。
+inputs:
+  turbo-cache-scope:
+    required: false
+    default: ''
+    description: "turbo cache key の scope 部分（例: 'validate' / 'coverage'）。既存の Linux-turbo-<scope>- 接頭辞を変えない。`turbo-cache: 'false'` のときは不要。"
+  turbo-cache:
+    required: false
+    default: 'true'
+    description: >-
+      'false' で turbo の Actions cache を復元しない。turbo リモートキャッシュへ接続したジョブ用
+
+  pnpm-store-cache:
+    required: false
+    default: 'true'
+    description: >-
+      'false' で pnpm store の Actions cache を復元しない。pnpm store を焼き込んだセルフホスト
+      イメージ（/opt/pnpm-store）で走るジョブ用。turbo cache は `turbo-cache` で別に決める。
+      'false' のときは代わりに、焼いた lockfile（/opt/toolchain/pnpm-lock.yaml）と checkout の
+      lockfile の sha256 を比べる鮮度チェックが走る（不一致は警告のみ）。
+
+# 鮮度チェックの結果。36 時間以上の不一致は notify-lockfile-drift で Slack へ通知できる。
+outputs:
+  lockfile-drift-stale:
+    description: "焼いた lockfile と checkout の lockfile の不一致が 36 時間以上続いていれば 'true'"
+    value: ${{ steps.freshness.outputs.stale }}
+  lockfile-drift-age-hours:
+    description: 'lockfile がずれ始めてからの経過時間（時間。ずれていなければ空）'
+    value: ${{ steps.freshness.outputs.age_hours }}
+  baked-lockfile-sha:
+    description: 'ランナーイメージに焼いた lockfile のハッシュ'
+    value: ${{ steps.freshness.outputs.baked_sha }}
+  repo-lockfile-sha:
+    description: 'ワークスペースの lockfile のハッシュ'
+    value: ${{ steps.freshness.outputs.repo_sha }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve pnpm store path
+      if: ${{ inputs.pnpm-store-cache == 'true' }}
+      shell: bash
+      run: echo "PNPM_STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+
+    - name: Restore pnpm store cache
+      if: ${{ inputs.pnpm-store-cache == 'true' }}
+      uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: ${{ env.PNPM_STORE_PATH }}
+        key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-pnpm-store-
+
+    # 焼いた lockfile（/opt/toolchain/pnpm-lock.yaml）と checkout の lockfile がずれていたら警告だけ出す
+    # （止めない）。ずれても --prefer-offline の install が不足分を取得するので、遅くなるだけ。
+    # 「36 時間」の起点は pnpm-lock.yaml を最後に変えたコミット時刻（判定は scripts/ci-runner/lockfile-drift.mjs）。
+    - name: Check baked pnpm store freshness
+      id: freshness
+      if: ${{ inputs.pnpm-store-cache != 'true' }}
+      shell: bash
+      run: |
+        BAKED=/opt/toolchain/pnpm-lock.yaml
+        if [ ! -f "$BAKED" ]; then
+          echo "::warning::焼き込み lockfile ($BAKED) が無い。イメージが古い可能性。install はネットワーク取得で続行する"
+          exit 0
+        fi
+        BAKED_SHA="$(sha256sum "$BAKED" | cut -d' ' -f1)"
+        REPO_SHA="$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)"
+        if [ "$BAKED_SHA" != "$REPO_SHA" ]; then
+          echo "::warning::ランナーイメージの pnpm store が lockfile に追従していない (image=${BAKED_SHA} repo=${REPO_SHA})。ランナーイメージの再ビルドを確認する"
+          CHANGED_AT="$(git log -1 --format=%ct -- pnpm-lock.yaml || true)"
+          {
+            echo "baked_sha=${BAKED_SHA}"
+            echo "repo_sha=${REPO_SHA}"
+            BAKED_SHA="$BAKED_SHA" REPO_SHA="$REPO_SHA" LOCKFILE_CHANGED_AT="$CHANGED_AT" \
+              node "$GITHUB_ACTION_PATH/../scripts/ci-runner/lockfile-drift.mjs" decide
+          } >> "$GITHUB_OUTPUT"
+        else
+          echo "baked pnpm-lock.yaml matches (${REPO_SHA})"
+        fi
+
+    - name: Restore turbo cache
+      if: ${{ inputs.turbo-cache == 'true' }}
+      uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: .turbo
+        key: ${{ runner.os }}-turbo-${{ inputs.turbo-cache-scope }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ${{ runner.os }}-turbo-${{ inputs.turbo-cache-scope }}-${{ github.sha }}-
+          ${{ runner.os }}-turbo-${{ inputs.turbo-cache-scope }}-

@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${tarball}" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/${tarball}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${tarball}" -C "${RUNNER_TEMP}" actionlint
+
+      - name: actionlint
+        run: '"${RUNNER_TEMP}/actionlint" -color'
+
+      - name: action.yml を YAML として読めるか
+        run: |
+          python3 - <<'PY'
+          import glob, sys, yaml
+          files = sorted(glob.glob('*/action.yml'))
+          for f in files:
+              a = yaml.safe_load(open(f))
+              if a.get('runs', {}).get('using') != 'composite':
+                  sys.exit(f'{f}: not a composite action')
+          print(f'{len(files)} action.yml parsed')
+          PY
+
+      - name: shellcheck
+        run: git ls-files '*.sh' -z | xargs -0 shellcheck -S warning
+
+      - name: テスト（shell）
+        run: |
+          set -uo pipefail
+          fail=0
+          while IFS= read -r t; do
+            echo "::group::${t}"
+            bash "$t" || fail=1
+            echo "::endgroup::"
+          done < <(git ls-files '*.test.sh')
+          exit "$fail"
+
+      - name: テスト（node）
+        run: git ls-files -z '*.test.mjs' | xargs -0 node --test

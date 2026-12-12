@@ -1,0 +1,3 @@
+# source で読み込む同梱ライブラリの中身も追跡する（自分の場所から相対 source する構成のため）。
+external-sources=true
+source-path=SCRIPTDIR

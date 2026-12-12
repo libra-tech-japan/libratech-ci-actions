@@ -1,0 +1,235 @@
+name: Verify the switched EC2 runner image and recover
+description: >-
+  ランナーのイメージ切替後に verify ワークフロー（入力 verify-workflow）を dispatch して 20 分を上限に待つ。合格なら呼び出し側の後続 step が last-good を記録する。
+  不合格なら hold-policy に従って、保留用の Lambda（入力 hold-function）でベースを保留し切替ビルドで戻すか、人手の戻しを Slack で依頼する。呼び出し側の job には actions: write と id-token: write が要る。
+  判定スクリプトは本リポジトリに同梱（checkout 不要）。
+inputs:
+  runbook-url:
+    description: Slack 通知に付ける戻し手順（runbook）の URL
+    required: true
+  verify-workflow:
+    description: dispatch する verify ワークフローのファイル名
+    required: false
+    default: runner-image-verify.yaml
+  verify-ref:
+    description: verify ワークフローを dispatch する ref
+    required: false
+    default: dev
+  github-token:
+    description: 'verify ワークフローを dispatch・参照するトークン（actions: write が要る）'
+    required: true
+  role-to-assume:
+    description: '切替の起動ロール（InvokeFunction / StartBuild / BatchGetBuilds）'
+    required: true
+  aws-region:
+    description: 'AWS リージョン'
+    required: true
+  hold-function:
+    description: 'ベースの保留と切替ビルドを起動する Lambda 関数名'
+    required: true
+  webhook-url:
+    description: 'Slack の Incoming Webhook URL（secrets から渡す。空なら送らない）'
+    required: true
+  label:
+    description: 'Slack の本文の接頭辞（どの経路の切替か）'
+    required: true
+  hold-policy:
+    description: 'always | base-differs'
+    required: true
+  new-base-digest:
+    description: '切り替えたイメージのベース digest（切替ビルドの NEW_BASE_DIGEST）'
+    required: false
+    default: ''
+  last-good-base-digest:
+    description: '切替前の last-good のベース digest（切替ビルドの LAST_GOOD_BASE_DIGEST）'
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Dispatch runner-image-verify and wait (max 20 min)
+      id: verify
+      if: ${{ always() }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        CORRELATION_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        VERIFY_WORKFLOW: ${{ inputs.verify-workflow }}
+        VERIFY_REF: ${{ inputs.verify-ref }}
+      run: |
+        set -euo pipefail
+        # dispatch は一時エラーを再試行する。全試行失敗は verify 未起動として区別する（イメージ不良の証拠ではない）。
+        if ! bash "$GITHUB_ACTION_PATH/../scripts/ci-runner/runner-verify-dispatch.sh"; then
+          echo "verify run=<none> result=dispatch-failed"
+          echo "result=dispatch-failed" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+        RUN_ID="" RESULT="not-started"
+        for _ in $(seq 1 60); do
+          sleep 20
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID="$(bash "$GITHUB_ACTION_PATH/../scripts/ci-runner/runner-verify-dispatch.sh" find)"
+            continue
+          fi
+          read -r STATUS CONCLUSION < <(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion --jq '"\(.status) \(.conclusion)"')
+          if [ "$STATUS" = completed ]; then
+            RESULT="$CONCLUSION"
+            break
+          fi
+          RESULT="timeout"
+        done
+        echo "verify run=${RUN_ID:-<none>} result=${RESULT}"
+        echo "result=${RESULT}" >> "$GITHUB_OUTPUT"
+        if [ -n "$RUN_ID" ] && [ "$RESULT" = timeout ]; then
+          gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::verify run ${RUN_ID} を cancel できませんでした"
+        fi
+        [ "$RESULT" = success ]
+
+    - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+      id: aws
+      if: ${{ success() || failure() }}
+      with:
+        role-to-assume: ${{ inputs.role-to-assume }}
+        aws-region: ${{ inputs.aws-region }}
+
+    # 合格: 適用中の EC2 イメージを last-good として記録する（戻し先は verify 済みのイメージに限る）。
+    - name: Mark the verified image as last-good
+      id: mark
+      if: ${{ always() && steps.verify.outcome == 'success' && steps.aws.outcome == 'success' }}
+      shell: bash
+      env:
+        HOLD_FUNCTION: ${{ inputs.hold-function }}
+      run: |
+        set -euo pipefail
+        FN_ERROR="$(aws lambda invoke --function-name "$HOLD_FUNCTION" \
+          --cli-binary-format raw-in-base64-out --payload '{"mode":"mark-good"}' \
+          --query 'FunctionError' --output text mark.json)"
+        cat mark.json
+        [ "$FN_ERROR" = "None" ]
+
+    # verify は合格したが、その後（認証・mark-good）が失敗した: 保留も戻しもせず通知だけ行う。
+    - name: Notify that last-good could not be recorded
+      if: ${{ always() && failure() && steps.verify.outcome == 'success' }}
+      # 同じリポジトリの runner-slack-notify と同じ本体を呼ぶ（README「アクション同士の呼び出し」）。
+      shell: bash
+      env:
+        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        TEXT: ":warning: ${{ inputs.label }}: EC2 切替後の verify は合格（ベース ${{ inputs.new-base-digest }}）。last-good の記録に失敗しました（mark-good: ${{ steps.mark.outcome || 'skipped' }}）。保留も戻しもしていません。戻し先は 1 つ前の last-good のままです"
+        FAIL_ON_ERROR: 'false'
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+
+    # 失敗・未起動・時間切れ: hold するかを決める（verify 自体の失敗に限る。後続の認証・mark-good の
+    # 失敗で合格したベースを保留しない）。
+    - name: Decide whether to hold the base
+      id: decide
+      if: ${{ failure() && steps.verify.outcome == 'failure' }}
+      shell: bash
+      env:
+        HOLD_POLICY: ${{ inputs.hold-policy }}
+        NEW_BASE_DIGEST: ${{ inputs.new-base-digest }}
+        LAST_GOOD_BASE_DIGEST: ${{ inputs.last-good-base-digest }}
+      run: |
+        set -euo pipefail
+        case "$HOLD_POLICY" in
+          always) DECISION=hold ;;
+          base-differs) DECISION="$(bash "$GITHUB_ACTION_PATH/../scripts/ci-runner/runner-base-decision.sh" push-verify-failure)" ;;
+          *)
+            echo "::error::unknown hold-policy: ${HOLD_POLICY}" >&2
+            exit 1
+            ;;
+        esac
+        echo "hold decision: ${DECISION} (new=${NEW_BASE_DIGEST:-<empty>} last-good=${LAST_GOOD_BASE_DIGEST:-<empty>})"
+        echo "decision=${DECISION}" >> "$GITHUB_OUTPUT"
+
+    # ベースが last-good と同じ・どちらかが読めない（push 経路だけ）: 保留すると戻し先が none になり、
+    # 原因でないベースが保留として残るため、hold せず人手の戻しを依頼する。
+    - name: Ask for a manual rollback
+      if: ${{ always() && failure() && steps.decide.outputs.decision == 'manual' }}
+      # 同じリポジトリの runner-slack-notify と同じ本体を呼ぶ（README「アクション同士の呼び出し」）。
+      shell: bash
+      env:
+        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        TEXT: ":rotating_light: ${{ inputs.label }}: ${{ steps.verify.outputs.result == 'dispatch-failed' && format('verify を起動できませんでした（GitHub API の dispatch 失敗で、イメージ不良の証拠ではない）。戻す前に {0} を手動 dispatch して確かめてください。', inputs.verify-workflow) || '' }}EC2 切替後の verify が ${{ steps.verify.outputs.result || 'failure' }}（ベース ${{ inputs.new-base-digest || '不明' }}・last-good のベース ${{ inputs.last-good-base-digest || '不明' }}）。ベースが last-good と同じ、または読めないため（原因がベースとは限らない）、保留も自動の戻しもしていません。原因（lockfile・mise 等の変更）を確かめ、人手で last-good へ戻してください（<${{ inputs.runbook-url }}|戻し手順>）。原因がベースと確かめるまで digest は保留しないでください"
+        FAIL_ON_ERROR: 'false'
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+
+    # Decide 自体が異常終了した（判定スクリプトの不在・不正な hold-policy 等）: 保留も戻しもできないので通知する。
+    - name: Notify that the hold decision failed
+      if: ${{ always() && failure() && steps.verify.outcome == 'failure' && steps.decide.outcome == 'failure' }}
+      # 同じリポジトリの runner-slack-notify と同じ本体を呼ぶ（README「アクション同士の呼び出し」）。
+      shell: bash
+      env:
+        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        TEXT: ":rotating_light: ${{ inputs.label }}: ${{ steps.verify.outputs.result == 'dispatch-failed' && format('verify を起動できませんでした（GitHub API の dispatch 失敗で、イメージ不良の証拠ではない）。戻す前に {0} を手動 dispatch して確かめてください。', inputs.verify-workflow) || '' }}EC2 切替後の verify が ${{ steps.verify.outputs.result || 'failure' }}（ベース ${{ inputs.new-base-digest || '不明' }}）。保留するかの判定に失敗したため、保留も自動の戻しもしていません。人手で last-good へ戻してください（<${{ inputs.runbook-url }}|戻し手順>）"
+        FAIL_ON_ERROR: 'false'
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+
+    # hold が適用中のベースの digest を保留し、切替用 CodeBuild を起動する。切替は「適用中のベースが
+    # 保留中なら last-good へ戻す」規則で戻す。その完了まで待って通知する。
+    - name: Hold the base
+      id: hold
+      if: ${{ always() && failure() && steps.decide.outputs.decision == 'hold' }}
+      shell: bash
+      env:
+        HOLD_FUNCTION: ${{ inputs.hold-function }}
+      run: |
+        set -euo pipefail
+        FN_ERROR="$(aws lambda invoke --function-name "$HOLD_FUNCTION" \
+          --cli-binary-format raw-in-base64-out --payload '{"mode":"hold"}' \
+          --query 'FunctionError' --output text hold.json)"
+        cat hold.json
+        [ "$FN_ERROR" = "None" ]
+        echo "switch-build-id=$(jq -r '.switchBuildId // empty' hold.json)" >> "$GITHUB_OUTPUT"
+
+    - name: Wait for the rollback switch build
+      id: rollback
+      if: ${{ always() && failure() && steps.hold.outputs.switch-build-id != '' }}
+      # 同じリポジトリの runner-codebuild-run と同じ本体を呼ぶ（README「アクション同士の呼び出し」）。
+      shell: bash
+      env:
+        PROJECT: ''
+        SOURCE_VERSION: ''
+        ENV_OVERRIDE: ''
+        BUILD_ID: ${{ steps.hold.outputs.switch-build-id }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/codebuild-run.sh"
+
+    - name: Summarize the hold and rollback
+      id: summary
+      if: ${{ always() && failure() && steps.decide.outputs.decision == 'hold' }}
+      shell: bash
+      env:
+        LABEL: ${{ inputs.label }}
+        RESULT: ${{ steps.verify.outputs.result }}
+        RUNBOOK: ${{ inputs.runbook-url }}
+        BASE_DIGEST: ${{ inputs.new-base-digest }}
+        HOLD_OUTCOME: ${{ steps.hold.outcome }}
+        STATUS: ${{ steps.rollback.outputs.status }}
+        ROLLED: ${{ fromJSON(steps.rollback.outputs.exported || '{}').EC2_SWITCH }}
+      run: |
+        set -uo pipefail
+        ROLLBACK="hold failed"
+        [ "$HOLD_OUTCOME" = success ] && ROLLBACK="switch ${STATUS:-not-started} (${ROLLED:-})"
+        [ "${STATUS:-}" = SUCCEEDED ] && [ "${ROLLED:-}" = rolled-back ] && ROLLBACK="succeeded"
+        MSG=":rotating_light: ${LABEL}: EC2 切替後の verify が ${RESULT:-failure}（ベース ${BASE_DIGEST}）。保留と last-good への戻し: ${ROLLBACK}"
+        if [ "${RESULT:-}" = dispatch-failed ]; then
+          MSG="${MSG}。verify は起動できませんでした（GitHub API の dispatch 失敗）。保留・戻したベースが不良とは限りません"
+        fi
+        [ "$ROLLBACK" = succeeded ] || MSG="${MSG}。人手で戻してください（<${RUNBOOK}|戻し手順>）"
+        # 入力由来の値を含むので、乱数の区切り文字を使う複数行形式で書く（改行による出力の注入を防ぐ）。
+        delim="MSG_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+        { echo "msg<<${delim}"; printf '%s\n' "${MSG}"; echo "${delim}"; } >> "$GITHUB_OUTPUT"
+
+    - name: Notify the hold and rollback
+      if: ${{ always() && failure() && steps.summary.outputs.msg != '' }}
+      # 同じリポジトリの runner-slack-notify と同じ本体を呼ぶ（README「アクション同士の呼び出し」）。
+      shell: bash
+      env:
+        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        TEXT: ${{ steps.summary.outputs.msg }}
+        FAIL_ON_ERROR: 'false'
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"

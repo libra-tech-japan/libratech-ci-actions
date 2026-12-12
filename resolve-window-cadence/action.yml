@@ -1,0 +1,42 @@
+name: Resolve window cadence
+description: >-
+  呼び出し側の .github/ci-cadence.yaml の level と JST の曜日から、窓のどの部分を実行するかを解決する（判定は同梱の ci-cadence.sh）。イベント名はランナー既定の GITHUB_EVENT_NAME を読む。
+  呼び出し元で checkout 済みであること（ci-cadence.yaml を読むため）。
+inputs:
+  window-name:
+    description: '窓の名前。light-window / nightly-full / weekly-cold-create / weekly-coverage のいずれか（それ以外は失敗する）'
+    required: true
+
+outputs:
+  run_static_checks:
+    description: '静的検査を実行するか（true / false）'
+    value: ${{ steps.resolve.outputs.run_static_checks }}
+  run_validate:
+    description: 'validate を実行するか（true / false）'
+    value: ${{ steps.resolve.outputs.run_validate }}
+  run_frontend_e2e:
+    description: 'frontend E2E を実行するか（true / false）'
+    value: ${{ steps.resolve.outputs.run_frontend_e2e }}
+  run_coverage:
+    description: 'カバレッジを実行するか（true / false）'
+    value: ${{ steps.resolve.outputs.run_coverage }}
+  run_deploy_test:
+    description: 'deploy と E2E を実行するか（true / false）'
+    value: ${{ steps.resolve.outputs.run_deploy_test }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve cadence for this window
+      id: resolve
+      shell: bash
+      env:
+        WINDOW_NAME: ${{ inputs.window-name }}
+      run: |
+        set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../scripts/ci/lib/event-name.sh"
+        EVENT_NAME="$(ci_event_name)"
+        level="$(sed -n 's/^level: *//p' .github/ci-cadence.yaml)"
+        weekday="$(TZ=Asia/Tokyo date +%u)"
+        echo "cadence: level=${level} window=${WINDOW_NAME} event=${EVENT_NAME} jst_weekday=${weekday}"
+        bash "$GITHUB_ACTION_PATH/../scripts/ci/decide/ci-cadence.sh" "$level" "$WINDOW_NAME" "$EVENT_NAME" "$weekday" | tee -a "$GITHUB_OUTPUT"

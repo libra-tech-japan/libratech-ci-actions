@@ -1,0 +1,65 @@
+name: Window deadman heartbeat
+description: >-
+  schedule 実行のときだけ、窓のデッドマン検知用のハートビートを SSM パラメータに書く。schedule かどうかは同梱の event-context.sh が GITHUB_EVENT_NAME から判定する。
+  permissions の id-token: write が要る。書き込みの失敗は warning（古い値のままデッドマン側が検知する）。
+inputs:
+  role-name:
+    description: 'ハートビートを書く IAM ロール名（arn:aws:iam::<aws-account-id>:role/<この値>）'
+    required: true
+  aws-account-id:
+    description: 'ハートビートを書く AWS アカウント ID（secrets から渡す）'
+    required: true
+  aws-region:
+    description: 'AWS リージョン'
+    required: true
+  # CI 基盤の SSM パラメータのルート（呼び出し元 workflow の env.CI_PLATFORM_PARAMETER_ROOT を渡す）。
+  parameter-root:
+    description: 'CI 基盤の SSM パラメータのルート（この下の ci-notify/window-deadman-heartbeat に書く）'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Determine whether this run is a schedule trigger
+      id: determine-schedule
+      shell: bash
+      continue-on-error: true
+      run: |
+        set +e
+        bash "$GITHUB_ACTION_PATH/../scripts/ci/decide/event-context.sh" is-schedule
+        code=$?
+        set -e
+        status="$(bash "$GITHUB_ACTION_PATH/../scripts/ci/decide/event-context.sh" schedule-status-for-exit-code "$code")"
+        echo "is-schedule=$status" >> "$GITHUB_OUTPUT"
+        if [ "$status" = "unknown" ]; then
+          echo "::warning::could not determine whether this run is a schedule trigger (event-context.sh is-schedule exited $code); treating window deadman heartbeat as skipped"
+        fi
+    - name: Configure AWS Credentials (window deadman heartbeat)
+      if: ${{ steps.determine-schedule.outputs.is-schedule == 'true' }}
+      continue-on-error: true
+      id: configure-heartbeat-aws-credentials
+      uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+      with:
+        role-to-assume: arn:aws:iam::${{ inputs.aws-account-id }}:role/${{ inputs.role-name }}
+        aws-region: ${{ inputs.aws-region }}
+    - name: Write window deadman heartbeat
+      if: ${{ steps.determine-schedule.outputs.is-schedule == 'true' }}
+      continue-on-error: true
+      id: write-heartbeat
+      shell: bash
+      env:
+        AWS_REGION: ${{ inputs.aws-region }}
+        PARAMETER_ROOT: ${{ inputs.parameter-root }}
+      run: |
+        : "${PARAMETER_ROOT:?parameter-root is required}"
+        aws ssm put-parameter \
+          --name "${PARAMETER_ROOT}/ci-notify/window-deadman-heartbeat" \
+          --type String \
+          --value "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          --overwrite \
+          --region "$AWS_REGION"
+    - name: Warn if heartbeat write failed
+      if: ${{ always() && (steps.determine-schedule.outcome == 'failure' || steps.determine-schedule.outputs.is-schedule == 'unknown' || steps.configure-heartbeat-aws-credentials.outcome == 'failure' || steps.write-heartbeat.outcome == 'failure') }}
+      shell: bash
+      run: |
+        echo "::warning::window deadman heartbeat write failed or was skipped (schedule detection failed/unknown, AWS credentials, or ssm put-parameter); WindowDeadmanFunction will alarm on the stale value instead of masking the miss"

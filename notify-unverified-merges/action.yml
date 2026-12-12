@@ -1,0 +1,43 @@
+name: Notify merges without PR validate
+description: >-
+  前回の発火予定時刻以降に target-ref へマージされた PR のうち、PR 上の検証が success になっていないものを Slack の webhook へ送る。判定と件数は入力 audit-script のスクリプトが出す。
+  target-ref 以外の ref では送らない。送信・取得の失敗・420 秒超過は warning のみ（検知の補助で窓の結果を変えない）。呼び出し元 job に env SLACK_WEBHOOK_URL と permissions（pull-requests: read / actions: read）
+  が要る。
+inputs:
+  audit-script:
+    description: '判定スクリプトのパス（呼び出し側リポジトリのワークスペース相対。--payload-out <file> --run-url <url> を受け、Slack の payload を書く）'
+    required: true
+  target-ref:
+    description: この ref の実行でだけ送る
+    required: false
+    default: refs/heads/dev
+
+runs:
+  using: composite
+  steps:
+    - name: Notify Slack (merged without PR validate)
+      if: ${{ github.ref == inputs.target-ref }}
+      # 検知の補助なので、失敗・遅延で窓（notify job の timeout 10 分）を赤くしない。
+      continue-on-error: true
+      shell: bash
+      env:
+        # SLACK_WEBHOOK_URL は呼び出し元 job の env を継承する。
+        AUDIT_SCRIPT: ${{ inputs.audit-script }}
+        GH_TOKEN: ${{ github.token }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        if [ -z "${AUDIT_SCRIPT}" ]; then
+          echo "::error::notify-unverified-merges: audit-script is required"
+          exit 1
+        fi
+        payload_file="$(mktemp)"
+        if ! timeout 420 node "${AUDIT_SCRIPT}" --payload-out "${payload_file}" --run-url "${RUN_URL}"; then
+          echo "::warning::merged-validate-audit failed to read GitHub state"
+          exit 0
+        fi
+        if [[ -s "${payload_file}" && -n "${SLACK_WEBHOOK_URL}" ]]; then
+          if ! curl -sS --max-time 10 -X POST -H 'Content-Type: application/json' \
+              -d "@${payload_file}" "${SLACK_WEBHOOK_URL}" > /dev/null; then
+            echo "::warning::merged-validate-audit Slack notification delivery failed"
+          fi
+        fi

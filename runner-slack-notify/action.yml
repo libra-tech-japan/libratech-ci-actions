@@ -1,0 +1,29 @@
+name: Notify Slack (runner image)
+description: >-
+  ランナーのイメージ切替の通知を Slack の webhook へ送る。本文の末尾に run の URL を付ける。webhook が未設定なら何もしない。送信失敗は fail-on-error=true なら step を失敗させ、
+  false なら ::error:: だけを出す。
+inputs:
+  webhook-url:
+    description: 'Slack の Incoming Webhook URL（secrets から渡す。空なら送らない）'
+    required: true
+  text:
+    description: '本文（何が起きたか・何をすべきか。run の URL は自動で末尾に付く）'
+    required: true
+  fail-on-error:
+    description: '送信失敗で step を失敗させるか（true / false）'
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Send
+      # 失敗経路から呼ばれても暗黙の success() で skip されないようにする。
+      if: ${{ always() }}
+      shell: bash
+      env:
+        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        TEXT: ${{ inputs.text }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"

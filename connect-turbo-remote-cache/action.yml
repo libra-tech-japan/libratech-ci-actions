@@ -1,0 +1,29 @@
+name: Connect turbo remote cache (read-only)
+description: >-
+  turbo リモートキャッシュへ読み取り専用（local:rw,remote:r）で接続する。
+  ランナーのロールで読み取り用トークン・API URL を SSM から読み、$GITHUB_ENV へ公開する。
+  書き込みロールは assume しない（WRITER_ROLE_ARN を渡さない・Environment turbo-cache-writer を付けない）。
+  取得失敗は fail-open（ジョブを止めず、warning と step summary に 1 行出す）。
+  書き込み経路（WRITER_ROLE_ARN と Environment turbo-cache-writer を渡す）は本アクションの対象外。
+inputs:
+  turbo-team:
+    description: 'turbo へ渡す TURBO_TEAM。サーバーはチームごとに成果物を分けるので、書き込む側と同じ値を渡す（空なら失敗する）'
+    required: true
+  parameter-root:
+    description: 'turbo リモートキャッシュの SSM パラメータのルート（空なら呼び出し元 job の env TURBO_REMOTE_CACHE_PARAMETER_ROOT を使う）'
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Connect turbo remote cache (read-only)
+      shell: bash
+      env:
+        TURBO_TEAM: ${{ inputs.turbo-team }}
+        INPUT_PARAMETER_ROOT: ${{ inputs.parameter-root }}
+      run: |
+        case "$TURBO_TEAM" in
+          '' | *$'\n'* | *$'\r'*) echo "::error::connect-turbo-remote-cache: turbo-team is required (single line)" >&2; exit 1 ;;
+        esac
+        if [ -n "$INPUT_PARAMETER_ROOT" ]; then export TURBO_REMOTE_CACHE_PARAMETER_ROOT="$INPUT_PARAMETER_ROOT"; fi
+        node "$GITHUB_ACTION_PATH/../scripts/ci/lib/turbo-remote-cache.mjs" --read-only

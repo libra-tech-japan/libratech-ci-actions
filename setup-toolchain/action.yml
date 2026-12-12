@@ -1,0 +1,146 @@
+name: Setup toolchain (mise)
+description: Install Node.js and pnpm from mise.toml
+
+inputs:
+  mise-cache:
+    required: false
+    default: 'true'
+    description: >-
+      'false' で mise の Actions cache（restore/save）を使わず、node と pnpm だけを入れる。node/pnpm を焼き込んだ
+      セルフホストイメージ（MISE_DATA_DIR=/opt/mise）で走るジョブ用と、
+      焼き込みが無く node と pnpm だけで足りる Lambda ランナーのジョブ用（毎回取得する）。
+      install は node と pnpm に絞って残すため、イメージが古く mise.toml とずれても不足分だけ取得して動く。
+      セルフホストイメージの PATH は焼いた実体の固定パス（/opt/toolchain/bin・/opt/toolchain/node/bin）で、シムは mise-action が PATH 先頭へ足す。
+
+runs:
+  using: composite
+  steps:
+    # 後続 step の mise と shim にも効かせるため、mise-action より前に $GITHUB_ENV へ書く。
+    # MISE_SAFE=1 は PR ブランチの mise.toml にコードを実行させない（_.source・hooks・tasks 等）。
+    # mise.lock が無い PR は --locked の照合先が無いので、ここで落とす。
+    # mise 本体の版の正は隣の mise-version。キーと mise-action の version の両方へ渡す。
+    - name: Enable mise safe mode
+      id: mise-safe
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -f mise.lock ]; then
+          echo "::error::mise.lock が無いため --locked で導入できない"
+          exit 1
+        fi
+        # 2 行目以降で $GITHUB_OUTPUT へ別の値を書かせないよう、全体を 1 つの版として照合する。
+        mise_version="$(cat "$GITHUB_ACTION_PATH/mise-version" 2>/dev/null || true)"
+        if [[ ! "$mise_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::mise の版を mise-version から読めない（'${mise_version}'）"
+          exit 1
+        fi
+        echo "MISE_SAFE=1" >> "$GITHUB_ENV"
+        echo "mise_version=${mise_version}" >> "$GITHUB_OUTPUT"
+
+    # 復元した installs は lockfile と照合されないので、mise-action の cache（installs を含む）は
+    # 使わず downloads だけを持つ。--locked はチェックサムで照合できる取得物だけを再利用する。
+    # restore は常時・save は非 pull_request イベントのみ（pnpm store / turbo cache と同じ方針）。
+    - name: Restore mise downloads
+      id: mise-downloads
+      if: inputs.mise-cache == 'true'
+      uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: ~/.cache/mise/downloads-cas
+        key: mise-downloads-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise-safe.outputs.mise_version }}-${{ hashFiles('mise.lock') }}
+
+    # mise-action の本体取得と SHASUMS 取得は 2 秒間隔 5 回で、数分続く GitHub Releases の 504 で落ちる。
+    # mise-action（v5.0.1・v5.1.0 の setupMise / verifyExistingMiseAsset）は <mise_dir>/bin/mise があれば取得を省き、
+    # sha256 入力があれば通信せずにその値で照合する。そこで前段で素のバイナリを間隔を広げて取り直し、
+    # 隣の mise-sha256（版ごとに固定鍵の署名で検証した値）で照合して置き、同じ値を mise-action へ渡す。
+    # 焼き込みイメージも本体は /usr/local/bin/mise にあり <mise_dir>/bin/mise には無いので、この step で取得する
+    # （従来は mise-action が毎回取得していた。取得の回数は増えず、SHASUMS の取得は無くなる）。
+    # 署名検証そのものは版を上げるときに行う（gpg を CI の毎 run に持ち込まない）。
+    # musl・未対応のアーキテクチャは前段を飛ばし、sha256 も渡さず mise-action の既定の取得と照合に任せる。
+    - name: Prefetch mise binary
+      id: mise-prefetch
+      shell: bash
+      env:
+        MISE_VERSION: ${{ steps.mise-safe.outputs.mise_version }}
+      run: |
+        set -euo pipefail
+        # mise-action の miseDir() と getTarget() に揃える。
+        mise_dir="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+        case "$(uname -m)" in
+          x86_64) arch=x64 ;;
+          aarch64 | arm64) arch=arm64 ;;
+          *) arch="" ;;
+        esac
+        # musl の ldd --version は非 0 で終わるので、パイプの終了コードではなく出力で判定する。
+        ldd_out="$(ldd --version 2>&1 || true)"
+        if [ "${RUNNER_OS}" != Linux ] || [ -z "$arch" ] || [[ "$ldd_out" == *musl* ]]; then
+          echo "mise-prefetch: skip（対象外の環境 ${RUNNER_OS}/$(uname -m)。取得と照合は mise-action に任せる）"
+          exit 0
+        fi
+        target="linux-${arch}"
+        # 1 行 1 target の「<target> <sha256>」だけを受け付け、該当行がちょうど 1 つであることを確かめる。
+        want="$(awk -v t="$target" '$1 == t && NF == 2 { print $2; n++ } END { if (n != 1) exit 1 }' \
+          "$GITHUB_ACTION_PATH/mise-sha256")" || want=""
+        if [[ ! "$want" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::mise-prefetch: mise-sha256 から ${target} の値を読めない"
+          exit 1
+        fi
+        echo "sha256=${want}" >> "$GITHUB_OUTPUT"
+        bin="$mise_dir/bin/mise"
+        if [ -x "$bin" ] && [ "$(sha256sum "$bin" | awk '{ print $1 }')" = "$want" ]; then
+          echo "mise-prefetch: reuse（既存の本体が固定値と一致: $bin）"
+          exit 0
+        fi
+        asset="mise-v${MISE_VERSION}-${target}"
+        url="https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/${asset}"
+        work="$(mktemp -d)"
+        trap 'rm -rf "$work"' EXIT
+        # 本体は約 150MB。1 回 120 秒まで・5 回・間隔 5/15/30/60 秒で、最悪でも約 12 分で落ちる。--fail で 5xx を失敗として扱う。
+        attempt=1
+        for delay in 5 15 30 60 0; do
+          if curl -fsSL --connect-timeout 15 --max-time 120 -o "$work/$asset" "$url"; then
+            break
+          fi
+          if [ "$delay" -eq 0 ]; then
+            echo "::error::mise-prefetch: ${url} の取得に ${attempt} 回失敗した"
+            exit 1
+          fi
+          echo "mise-prefetch: retry（${attempt} 回目失敗・${delay} 秒後に再取得）: ${url}"
+          sleep "$delay"
+          attempt=$((attempt + 1))
+        done
+        got="$(sha256sum "$work/$asset" | awk '{ print $1 }')"
+        if [ "$got" != "$want" ]; then
+          echo "::error::mise-prefetch: ${asset} の SHA256 が固定値と不一致（expected ${want}, got ${got}）"
+          exit 1
+        fi
+        mkdir -p "$mise_dir/bin"
+        install -m 0755 "$work/$asset" "$bin"
+        echo "mise-prefetch: fetched（${asset} を固定値で照合して置いた: $bin）"
+
+    - name: Setup mise
+      uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0
+      with:
+        version: ${{ steps.mise-safe.outputs.mise_version }}
+        # 前段が対象外の環境では空。core.getInput は空を未指定と同じに扱い、mise-action は SHASUMS で照合する。
+        sha256: ${{ steps.mise-prefetch.outputs.sha256 }}
+        install: true
+        # mise-cache: 'false'（焼き込みイメージ）では node と pnpm だけを入れる。イメージに無い他ツール
+        # （aws-cli 等）を毎 run 取得すると aqua の GitHub API レート制限で落ちうるため。
+        # --locked は明示する。mise-action の自動付与は `mise install --help` の照合が外れると黙って付かず、
+        # 復元した downloads-cas の照合はこのフラグに依存するため。
+        install_args: ${{ inputs.mise-cache == 'false' && '--locked node pnpm' || '--locked' }}
+        cache: false
+
+    # 導入に失敗した run はここへ来ないので、照合を通った取得物だけを保存する。
+    - name: Save mise downloads
+      if: inputs.mise-cache == 'true' && github.event_name != 'pull_request' && steps.mise-downloads.outputs.cache-hit != 'true'
+      uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: ~/.cache/mise/downloads-cas
+        key: ${{ steps.mise-downloads.outputs.cache-primary-key }}
+
+    - name: Verify toolchain versions
+      shell: bash
+      run: |
+        node -v
+        pnpm -v

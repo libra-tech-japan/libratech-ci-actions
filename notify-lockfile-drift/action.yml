@@ -1,0 +1,42 @@
+name: Notify baked lockfile drift
+description: >-
+  ランナーイメージに焼いた lockfile と現行の lockfile のずれが 36 時間以上続いたら、窓の結果通知とは別に Slack の webhook へ送る（窓が全 success の日は窓通知が抑止されるため相乗りしない）
+  。判定は restore-pnpm-turbo-cache の鮮度チェックが済ませ、`lockfile_drift` output（toJSON）で渡す。
+inputs:
+  webhook-url:
+    description: 'Slack の Incoming Webhook URL（secrets から渡す。空なら送らない）'
+    required: true
+  drift:
+    description: 'restore-pnpm-turbo-cache の鮮度チェックの output（toJSON。空なら送らない）'
+    required: false
+    default: ''
+  rebuild-workflow:
+    description: Slack の「次の一手」でリンクするランナーイメージ再ビルドのワークフローのファイル名
+    required: false
+    default: runner-image.yaml
+  target-ref:
+    description: この ref の実行でだけ送る
+    required: false
+    default: refs/heads/dev
+
+runs:
+  using: composite
+  steps:
+    - name: Notify Slack (baked lockfile drift)
+      if: ${{ inputs.webhook-url != '' && github.ref == inputs.target-ref && fromJSON(inputs.drift || '{}').lockfile-drift-stale == 'true' }}
+      shell: bash
+      env:
+        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        AGE_HOURS: ${{ fromJSON(inputs.drift || '{}').lockfile-drift-age-hours }}
+        BAKED_SHA: ${{ fromJSON(inputs.drift || '{}').baked-lockfile-sha }}
+        REPO_SHA: ${{ fromJSON(inputs.drift || '{}').repo-lockfile-sha }}
+        REPO: ${{ github.repository }}
+        SERVER_URL: ${{ github.server_url }}
+        REBUILD_WORKFLOW: ${{ inputs.rebuild-workflow }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        payload="$(node "$GITHUB_ACTION_PATH/../scripts/ci-runner/lockfile-drift.mjs" payload)"
+        if ! curl -sS --max-time 10 -X POST -H 'Content-Type: application/json' \
+            -d "${payload}" "${SLACK_WEBHOOK_URL}" > /dev/null; then
+          echo "::warning::lockfile drift Slack notification delivery failed"
+        fi

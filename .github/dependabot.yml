@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # composite action の中で SHA 固定している外部アクションを更新する。
+  - package-ecosystem: github-actions
+    directories:
+      - '/*'
+    schedule:
+      interval: weekly

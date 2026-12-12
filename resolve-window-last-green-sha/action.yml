@@ -1,0 +1,28 @@
+name: Resolve window last-green commit
+description: >-
+  直近で成功した窓の run（schedule / workflow_dispatch）の headSha を解決する（triage の bisection 範囲用。判定は同梱の resolve-window-last-green-sha.sh）
+  。permissions の actions: read が要る。取得できなければ空を返す（fail-open）。
+inputs:
+  workflow-file:
+    required: true
+    description: '呼び出し元ワークフローのファイル名（例: nightly.yaml）。既定値は持たない（空なら失敗する）'
+
+outputs:
+  sha:
+    description: '直近で成功した窓の run の headSha（取れなければ空）'
+    value: ${{ steps.resolve.outputs.sha }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve last-green window commit for triage bisection range
+      id: resolve
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CURRENT_RUN_ID: ${{ github.run_id }}
+        WORKFLOW_FILE: ${{ inputs.workflow-file }}
+      run: |
+        SHA="$(bash "$GITHUB_ACTION_PATH/../scripts/ci/decide/resolve-window-last-green-sha.sh")"
+        echo "sha=${SHA}" >> "$GITHUB_OUTPUT"

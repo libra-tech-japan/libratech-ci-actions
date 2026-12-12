@@ -1,0 +1,24 @@
+name: Preflight - cancel stale queued/pending runs
+description: >-
+  同じ concurrency group に滞留している queued/pending の古い run を取り消す（入力 workflow-files のワークフローが対象）。permissions の actions: write が要る。
+  取り消しの失敗は warning で、窓のチェーンは止めない。
+inputs:
+  workflow-files:
+    description: '滞留 run を取り消す対象のワークフローのファイル名（空白区切り。例: nightly.yaml weekly.yaml）'
+    required: true
+  target-events:
+    description: 対象のイベント（空白区切り）
+    required: false
+    default: 'schedule workflow_dispatch'
+
+runs:
+  using: composite
+  steps:
+    - name: Cancel stale queued/pending runs in this run's concurrency group
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CURRENT_RUN_ID: ${{ github.run_id }}
+        WORKFLOW_FILES: ${{ inputs.workflow-files }}
+        TARGET_EVENTS: ${{ inputs.target-events }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/ci/stale-runs/preflight-cancel-stale-runs.sh"

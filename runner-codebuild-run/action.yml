@@ -1,0 +1,47 @@
+name: Run CodeBuild and wait (runner image)
+description: >-
+  ランナーのイメージ用 CodeBuild（イメージのビルド・切替）を起動して完了を待ち、status と exportedEnvironmentVariables を返す。build-id を渡すと起動せずに待つだけにする（別の処理が起動した切替ビルドの待ち）
+  。待ちは 90 回 × 20 秒 = 30 分。SUCCEEDED でも exported を読めない（取得失敗・空）ときは失敗する（照合と verify が黙って飛ぶのを防ぐ）。ランナーに aws CLI と認証情報が要る。
+inputs:
+  project:
+    description: 'CodeBuild プロジェクト名（build-id を渡すときは不要）'
+    required: false
+    default: ''
+  source-version:
+    description: 'ビルドするソースのバージョン（コミット SHA 等）'
+    required: false
+    default: ''
+  env-override:
+    description: '--environment-variables-override に渡す 1 件（例: name=EC2_PATH,value=scheduled,type=PLAINTEXT）'
+    required: false
+    default: ''
+  build-id:
+    description: '起動済みのビルド ID（渡したら待つだけ）'
+    required: false
+    default: ''
+
+outputs:
+  build-id:
+    description: '起動した（または待った）CodeBuild のビルド ID'
+    value: ${{ steps.run.outputs.build-id }}
+  status:
+    description: 'ビルドの最終状態（SUCCEEDED / FAILED など）'
+    value: ${{ steps.run.outputs.status }}
+  exported:
+    description: 'exportedEnvironmentVariables（JSON object。読めなければ {}）'
+    value: ${{ steps.run.outputs.exported }}
+
+runs:
+  using: composite
+  steps:
+    - name: Start and wait
+      id: run
+      # 失敗経路（hold 後の戻しの待ち）から呼ばれても skip されないようにする。
+      if: ${{ always() }}
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        SOURCE_VERSION: ${{ inputs.source-version }}
+        ENV_OVERRIDE: ${{ inputs.env-override }}
+        BUILD_ID: ${{ inputs.build-id }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/codebuild-run.sh"

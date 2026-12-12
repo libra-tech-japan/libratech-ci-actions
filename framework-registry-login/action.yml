@@ -1,0 +1,36 @@
+name: Framework registry login
+description: >-
+  CodeArtifact の npm レジストリへ、入力 role-name の読み取りロールで OIDC ログインする。1 ステップの中で資格情報を閉じ、$GITHUB_ENV へは NPM_CONFIG_USERCONFIG だけを書く（AWS の資格情報は残さない・configure-aws-credentials は使わない）
+  。失敗は fail-closed。呼ぶ job には permissions の id-token: write が要る。pnpm install / fetch の前に呼ぶ。
+inputs:
+  account-id:
+    description: レジストリ（CodeArtifact のドメイン）を持つ AWS アカウント ID（12 桁）
+    required: true
+  role-name:
+    description: 'assume する読み取りロール名（arn:aws:iam::<account-id>:role/<この値>）'
+    required: true
+  domain:
+    description: CodeArtifact のドメイン名
+    required: true
+  repository:
+    description: CodeArtifact のリポジトリ名
+    required: true
+  scope:
+    description: 'npm スコープ（例: @example）'
+    required: true
+  aws-region:
+    description: レジストリのある AWS リージョン
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Log in to framework registry
+      shell: bash
+      env:
+        REGISTRY_ACCOUNT_ID: ${{ inputs.account-id }}
+        REGISTRY_ROLE_NAME: ${{ inputs.role-name }}
+        REGISTRY_DOMAIN: ${{ inputs.domain }}
+        REGISTRY_REPOSITORY: ${{ inputs.repository }}
+        REGISTRY_SCOPE: ${{ inputs.scope }}
+        REGISTRY_REGION: ${{ inputs.aws-region }}
+      run: node "$GITHUB_ACTION_PATH/../scripts/ci/lib/framework-registry-login.mjs" "$REGISTRY_ACCOUNT_ID"
