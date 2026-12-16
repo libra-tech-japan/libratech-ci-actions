@@ -116,7 +116,7 @@ CodeArtifact の npm レジストリへ、入力 role-name の読み取りロー
 
 ### notify-window-slack-result
 
-窓（定時の検証チェーン）の結果を Slack 用の payload に組み立てて webhook へ送る。payload の組み立ては同梱の window-notify-slack-payload.sh が行う。 全 success の日の要約は、digest-webhook-url を渡したときだけそちらへ送る（空なら送らない）。送信は同梱の slack-notify.sh が行い、失敗は warning のみ。
+窓（定時の検証チェーン）の結果を Slack 用の payload に組み立てて webhook へ送る。payload の組み立ては同梱の window-notify-slack-payload.sh が行う。 全 success の日の要約は、digest-webhook-url を渡したときだけそちらへ送る（空なら送らない）。flaky 検出窓の全 success は、digest-webhook-url を渡せばそちらへ、空なら webhook-url へ送る。送信は同梱の slack-notify.sh が行い、失敗は warning のみ。
 
 | 入力 | 必須 | 既定値 | 説明 |
 | --- | --- | --- | --- |
@@ -148,7 +148,7 @@ CodeArtifact の npm レジストリへ、入力 role-name の読み取りロー
 | `customer` | いいえ | （空） | 本文の先頭の [顧客] に出す顧客のキー（空なら付けない） |
 | `environment` | いいえ | （空） | [顧客/環境] の環境名（customer と一緒に使う。空なら省く） |
 | `channel-kind` | いいえ | （空） | webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし） |
-| `digest-webhook-url` | いいえ | （空） | 全 success の日の要約を送る Slack の Incoming Webhook URL（secrets から渡す。空なら要約は送らない） |
+| `digest-webhook-url` | いいえ | （空） | 全 success の要約を送る Slack の Incoming Webhook URL（secrets から渡す）。full / light 窓は空なら要約を送らない。flaky 検出窓は空なら従来どおり webhook-url へ送る |
 
 ### preflight-cancel-stale-runs
 

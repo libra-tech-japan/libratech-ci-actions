@@ -89,6 +89,11 @@
 #     light-window result) stays on the notification channel
 #     -- decided once here rather than re-derived from the chain result env vars a second time
 #     in the workflow (single source of truth for the branch).
+#   stdout には `isDetectionSuccess`（true|false）も載る。flaky 検出窓（MODE_LIST が full でも light
+#     でもない、空でない窓）でチェーンが全 success かつ TEST_RESULT=success のときだけ true。
+#     notify-window-slack-result は、digest-webhook-url が渡されていればこの結果を digest へ送り、
+#     渡されていなければ従来どおり webhook-url へ送る（isDailySummary と違い、送らずに捨てはしない）。
+#     webapi 単体シャッフルが failure / cancelled のときは false に倒す。
 #   exit 0: payload printed
 #   exit 1: usage error (missing required env)
 
@@ -172,6 +177,7 @@ all_success() {
 }
 
 is_daily_summary="false"
+is_detection_success="false"
 window_failed="false"
 if [ "$mode_list" != "full" ]; then
   # burn-in/shuffle detection windows (mode_list doesn't include "full") intentionally
@@ -180,6 +186,10 @@ if [ "$mode_list" != "full" ]; then
   if all_success; then
     emoji=':mag:'
     headline="Flaky detection window (${mode_list}) completed — test result: ${test_result} (informational; quarantine/自動起票は非スコープ)"
+    # MODE_LIST が空（changes の出力が取れない）ときは窓の種類が分からないため、digest へは倒さない。
+    if [ "$test_result" = "success" ] && [ -n "$mode_list" ]; then
+      is_detection_success="true"
+    fi
   else
     emoji=':rotating_light:'
     headline="Flaky detection window (${mode_list}) chain FAILED before test ran"
@@ -219,6 +229,7 @@ shuffle_result="${WEBAPI_SHUFFLE_RESULT:-}"
 shuffle_line=""
 # cancelled（job の timeout / cancel）も失敗扱いで送る。消えるより鳴るほうを選ぶ。
 if [ "$shuffle_result" = "failure" ] || [ "$shuffle_result" = "cancelled" ]; then
+  is_detection_success="false"
   if [ "$is_daily_summary" = "true" ]; then
     emoji=':warning:'
     headline="webapi unit shuffle ${shuffle_result} (window chain itself green/skipped)"
@@ -285,4 +296,5 @@ preflight: ${preflight} / changes: ${changes} / ci: ${ci} / deploy: ${deploy} / 
 run: $(mrkdwn_link "$RUN_URL" "詳細を見る")${e2e_line}${drift_line}${range_line}${shuffle_line}"
 
 jq -n --arg text "$text" --argjson isDailySummary "$is_daily_summary" \
-  '{text: $text, isDailySummary: $isDailySummary}'
+  --argjson isDetectionSuccess "$is_detection_success" \
+  '{text: $text, isDailySummary: $isDailySummary, isDetectionSuccess: $isDetectionSuccess}'
