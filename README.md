@@ -33,7 +33,7 @@ composite action の step に書いた `uses: ./path` は、アクションの�
 
 | 同梱スクリプト | 使うアクション |
 | --- | --- |
-| `scripts/actions/slack-notify.sh` | runner-slack-notify・runner-switch-result・runner-verify-and-recover |
+| `scripts/actions/slack-notify.sh`（Slack への送信はすべてここを通る） | runner-slack-notify・runner-switch-result・runner-verify-and-recover・notify-window-slack-result・notify-lockfile-drift・notify-unverified-merges |
 | `scripts/actions/codebuild-run.sh` | runner-codebuild-run・runner-verify-and-recover |
 | `scripts/ci/decide/event-context.sh`・`scripts/ci/lib/event-name.sh` | window-deadman-heartbeat・resolve-window-cadence |
 | `scripts/ci/decide/ci-cadence.sh` | resolve-window-cadence |
@@ -44,6 +44,8 @@ composite action の step に書いた `uses: ./path` は、アクションの�
 | `scripts/ci-runner/runner-base-decision.sh`・`runner-verify-dispatch.sh` | runner-verify-and-recover |
 | `scripts/ci/lib/framework-registry-login.mjs`・`aws-sigv4.mjs`・`aws-oidc.mjs` | framework-registry-login |
 | `scripts/ci/lib/turbo-remote-cache.mjs`・`aws-oidc.mjs` | connect-turbo-remote-cache |
+
+Slack へ送るアクションは、入力 `customer`（と `environment`）を渡すと本文の 1 行目の先頭に `[顧客/環境]` を付けます（省けば v0.1.0 までと同じ本文）。`channel-kind`（`incident`・`billing`・`ci`・`digest`）は webhook のチャンネルの種別で、メンションの規則（`incident` の critical に `<!channel>`、`billing` の critical と warning に `<!here>`）に使います。書式と引数は `scripts/actions/slack-notify.sh` の冒頭にあります。webhook の URL はログにも失敗の文言にも出しません（`tests/slack-notify.test.sh`）。
 
 ## 前提条件（入力以外）
 
@@ -96,6 +98,9 @@ CodeArtifact の npm レジストリへ、入力 role-name の読み取りロー
 | `drift` | いいえ | （空） | restore-pnpm-turbo-cache の鮮度チェックの output（toJSON。空なら送らない） |
 | `rebuild-workflow` | いいえ | `runner-image.yaml` | Slack の「次の一手」でリンクするランナーイメージ再ビルドのワークフローのファイル名 |
 | `target-ref` | いいえ | `refs/heads/dev` | この ref の実行でだけ送る |
+| `customer` | いいえ | （空） | 本文の先頭の [顧客] に出す顧客のキー（空なら付けない） |
+| `environment` | いいえ | （空） | [顧客/環境] の環境名（customer と一緒に使う。空なら省く） |
+| `channel-kind` | いいえ | （空） | webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし） |
 
 ### notify-unverified-merges
 
@@ -105,10 +110,13 @@ CodeArtifact の npm レジストリへ、入力 role-name の読み取りロー
 | --- | --- | --- | --- |
 | `audit-script` | はい | - | 判定スクリプトのパス（呼び出し側リポジトリのワークスペース相対。--payload-out <file> --run-url <url> を受け、Slack の payload を書く） |
 | `target-ref` | いいえ | `refs/heads/dev` | この ref の実行でだけ送る |
+| `customer` | いいえ | （空） | 本文の先頭の [顧客] に出す顧客のキー（空なら付けない） |
+| `environment` | いいえ | （空） | [顧客/環境] の環境名（customer と一緒に使う。空なら省く） |
+| `channel-kind` | いいえ | （空） | webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし） |
 
 ### notify-window-slack-result
 
-窓（定時の検証チェーン）の結果を Slack 用の payload に組み立てて webhook へ送る。payload の組み立ては同梱の window-notify-slack-payload.sh が行う。 全 success の日の要約は送らない。
+窓（定時の検証チェーン）の結果を Slack 用の payload に組み立てて webhook へ送る。payload の組み立ては同梱の window-notify-slack-payload.sh が行う。 全 success の日の要約は、digest-webhook-url を渡したときだけそちらへ送る（空なら送らない）。送信は同梱の slack-notify.sh が行い、失敗は warning のみ。
 
 | 入力 | 必須 | 既定値 | 説明 |
 | --- | --- | --- | --- |
@@ -137,6 +145,10 @@ CodeArtifact の npm レジストリへ、入力 role-name の読み取りロー
 | `rerun-workflow` | いいえ | `light-window.yaml` | light 窓の通知で再実行のリンク先にするワークフローのファイル名 |
 | `shuffle-workflow` | いいえ | `_webapi-unit-shuffle.yaml` | shuffle の失敗時に dispatch のリンク先にするワークフローのファイル名 |
 | `rebuild-workflow` | いいえ | `runner-image.yaml` | lint-checks 赤のときに案内するランナーイメージ再ビルドのワークフローのファイル名 |
+| `customer` | いいえ | （空） | 本文の先頭の [顧客] に出す顧客のキー（空なら付けない） |
+| `environment` | いいえ | （空） | [顧客/環境] の環境名（customer と一緒に使う。空なら省く） |
+| `channel-kind` | いいえ | （空） | webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし） |
+| `digest-webhook-url` | いいえ | （空） | 全 success の日の要約を送る Slack の Incoming Webhook URL（secrets から渡す。空なら要約は送らない） |
 
 ### preflight-cancel-stale-runs
 
@@ -211,13 +223,17 @@ pnpm store と turbo cache を Actions cache から復元する。焼き込み�
 
 ### runner-slack-notify
 
-ランナーのイメージ切替の通知を Slack の webhook へ送る。本文の末尾に run の URL を付ける。webhook が未設定なら何もしない。送信失敗は fail-on-error=true なら step を失敗させ、 false なら ::error:: だけを出す。
+ランナーのイメージ切替の通知を Slack の webhook へ送る。本文の末尾に run の URL を付ける。webhook が未設定なら何もしない。送信失敗は fail-on-error=true なら step を失敗させ、 false なら ::error:: だけを出す。customer を渡すと本文の先頭に [顧客/環境] を付ける（省けば v0.1.0 と同じ本文）。
 
 | 入力 | 必須 | 既定値 | 説明 |
 | --- | --- | --- | --- |
 | `webhook-url` | はい | - | Slack の Incoming Webhook URL（secrets から渡す。空なら送らない） |
 | `text` | はい | - | 本文（何が起きたか・何をすべきか。run の URL は自動で末尾に付く） |
 | `fail-on-error` | いいえ | `true` | 送信失敗で step を失敗させるか（true / false） |
+| `customer` | いいえ | （空） | 本文の先頭の [顧客] に出す顧客のキー（空なら付けない） |
+| `environment` | いいえ | （空） | [顧客/環境] の環境名（customer と一緒に使う。空なら省く） |
+| `channel-kind` | いいえ | （空） | webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし） |
+| `severity` | いいえ | （空） | 重大度（critical / warning / info。渡すと件名の前に印を付ける。空なら付けない） |
 
 ### runner-switch-result
 
@@ -232,6 +248,9 @@ pnpm store と turbo cache を Actions cache から復元する。焼き込み�
 | `exported` | はい | - | 切替ビルドの exportedEnvironmentVariables（JSON） |
 | `built-tag` | いいえ | （空） | 定時経路で build したタグ |
 | `check-built-tag` | いいえ | `false` | 'true' なら（定時経路）タグ・経路の一致を照合する。built-tag が空でも照合を飛ばさず mismatch にする |
+| `customer` | いいえ | （空） | 本文の先頭の [顧客] に出す顧客のキー（空なら付けない） |
+| `environment` | いいえ | （空） | [顧客/環境] の環境名（customer と一緒に使う。空なら省く） |
+| `channel-kind` | いいえ | （空） | webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし） |
 
 | 出力 | 説明 |
 | --- | --- |
@@ -255,6 +274,9 @@ pnpm store と turbo cache を Actions cache から復元する。焼き込み�
 | `hold-policy` | はい | - | always \| base-differs |
 | `new-base-digest` | いいえ | （空） | 切り替えたイメージのベース digest（切替ビルドの NEW_BASE_DIGEST） |
 | `last-good-base-digest` | いいえ | （空） | 切替前の last-good のベース digest（切替ビルドの LAST_GOOD_BASE_DIGEST） |
+| `customer` | いいえ | （空） | 本文の先頭の [顧客] に出す顧客のキー（空なら付けない） |
+| `environment` | いいえ | （空） | [顧客/環境] の環境名（customer と一緒に使う。空なら省く） |
+| `channel-kind` | いいえ | （空） | webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし） |
 
 ### save-pnpm-turbo-cache
 

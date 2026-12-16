@@ -1,7 +1,7 @@
 name: Notify window Slack result
 description: >-
   窓（定時の検証チェーン）の結果を Slack 用の payload に組み立てて webhook へ送る。payload の組み立ては同梱の window-notify-slack-payload.sh が行う。
-  全 success の日の要約は送らない。
+  全 success の日の要約は、digest-webhook-url を渡したときだけそちらへ送る（空なら送らない）。送信は同梱の slack-notify.sh が行い、失敗は warning のみ。
 inputs:
   webhook-url:
     description: 'Slack の Incoming Webhook URL（secrets から渡す）'
@@ -105,6 +105,22 @@ inputs:
     description: lint-checks 赤のときに案内するランナーイメージ再ビルドのワークフローのファイル名
     required: false
     default: runner-image.yaml
+  customer:
+    description: '本文の先頭の [顧客] に出す顧客のキー（空なら付けない）'
+    required: false
+    default: ''
+  environment:
+    description: '[顧客/環境] の環境名（customer と一緒に使う。空なら省く）'
+    required: false
+    default: ''
+  channel-kind:
+    description: 'webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし）'
+    required: false
+    default: ''
+  digest-webhook-url:
+    description: '全 success の日の要約を送る Slack の Incoming Webhook URL（secrets から渡す。空なら要約は送らない）'
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -112,7 +128,11 @@ runs:
     - name: Notify Slack
       shell: bash
       env:
-        SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        ALERT_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        DIGEST_WEBHOOK_URL: ${{ inputs.digest-webhook-url }}
+        CUSTOMER: ${{ inputs.customer }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        CHANNEL_KIND: ${{ inputs.channel-kind }}
         PREFLIGHT_RESULT: ${{ inputs.preflight-result }}
         CHANGES_RESULT: ${{ inputs.changes-result }}
         CI_RESULT: ${{ inputs.ci-result }}
@@ -146,7 +166,6 @@ runs:
         WEBAPI_SHUFFLE_FAILED_FILES: ${{ fromJSON(inputs.webapi-shuffle || '{}').outputs.failed_files }}
         WEBAPI_SHUFFLE_REPRO: ${{ fromJSON(inputs.webapi-shuffle || '{}').outputs.repro_command }}
       run: |
-        curl_max_time=10
         is_daily="false"
         if payload_full="$(bash "$GITHUB_ACTION_PATH/../scripts/ci/notify/window-notify-slack-payload.sh")" && [ -n "$payload_full" ] \
             && payload="$(printf '%s' "$payload_full" | jq -c '{text: .text}')" \
@@ -174,14 +193,22 @@ runs:
             echo "::warning::failed to append per-job breakdown line to Slack payload; sending without it" >&2
           fi
         fi
-        # 全チェーン success の daily summary（と cadence スキップ日）は通知しない。
-        # 失敗・degraded は is_daily=false のまま同じ webhook へ送る。
+        # 全チェーン success の daily summary（と cadence スキップ日）は、digest の webhook があればそちらへ送り、
+        # 無ければ通知しない。失敗・degraded は is_daily=false のまま webhook-url へ送る。
+        channel="${CHANNEL_KIND}"
         if [ "$is_daily" = "true" ]; then
-          echo "Window succeeded (daily summary): Slack notification suppressed"
-          exit 0
+          if [ -z "${DIGEST_WEBHOOK_URL}" ] || [ -z "$(printf '%s' "$payload" | jq -r '.text // ""')" ]; then
+            echo "Window succeeded (daily summary): Slack notification suppressed"
+            exit 0
+          fi
+          export SLACK_WEBHOOK_URL="${DIGEST_WEBHOOK_URL}"
+          channel=digest
+        else
+          export SLACK_WEBHOOK_URL="${ALERT_WEBHOOK_URL}"
         fi
-        target_webhook="${SLACK_WEBHOOK_URL}"
-        if ! curl -sS --max-time "${curl_max_time}" -X POST -H 'Content-Type: application/json' \
-            -d "${payload}" "${target_webhook}"; then
-          echo "::warning::Slack notification delivery failed (webhook unreachable or rejected); window result itself is unaffected" >&2
-        fi
+        payload_file="$(mktemp)"
+        printf '%s' "$payload" > "$payload_file"
+        # 送信の失敗・引数の誤りは warning だけ（窓の結果そのものは変えない）。
+        bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh" --payload-file "$payload_file" \
+          --customer "$CUSTOMER" --environment "$ENVIRONMENT" --channel "$channel" --on-failure warning \
+          || echo "::warning::slack-notify.sh exited non-zero; window result itself is unaffected"

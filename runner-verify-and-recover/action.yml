@@ -44,6 +44,18 @@ inputs:
     description: '切替前の last-good のベース digest（切替ビルドの LAST_GOOD_BASE_DIGEST）'
     required: false
     default: ''
+  customer:
+    description: '本文の先頭の [顧客] に出す顧客のキー（空なら付けない）'
+    required: false
+    default: ''
+  environment:
+    description: '[顧客/環境] の環境名（customer と一緒に使う。空なら省く）'
+    required: false
+    default: ''
+  channel-kind:
+    description: 'webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし）'
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -116,9 +128,13 @@ runs:
       env:
         SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
         TEXT: ":warning: ${{ inputs.label }}: EC2 切替後の verify は合格（ベース ${{ inputs.new-base-digest }}）。last-good の記録に失敗しました（mark-good: ${{ steps.mark.outcome || 'skipped' }}）。保留も戻しもしていません。戻し先は 1 つ前の last-good のままです"
-        FAIL_ON_ERROR: 'false'
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+        CUSTOMER: ${{ inputs.customer }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        CHANNEL_KIND: ${{ inputs.channel-kind }}
+      run: >-
+        bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh" --title "$TEXT" --run-url "$RUN_URL"
+        --customer "$CUSTOMER" --environment "$ENVIRONMENT" --channel "$CHANNEL_KIND" --on-failure error
 
     # 失敗・未起動・時間切れ: hold するかを決める（verify 自体の失敗に限る。後続の認証・mark-good の
     # 失敗で合格したベースを保留しない）。
@@ -152,9 +168,13 @@ runs:
       env:
         SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
         TEXT: ":rotating_light: ${{ inputs.label }}: ${{ steps.verify.outputs.result == 'dispatch-failed' && format('verify を起動できませんでした（GitHub API の dispatch 失敗で、イメージ不良の証拠ではない）。戻す前に {0} を手動 dispatch して確かめてください。', inputs.verify-workflow) || '' }}EC2 切替後の verify が ${{ steps.verify.outputs.result || 'failure' }}（ベース ${{ inputs.new-base-digest || '不明' }}・last-good のベース ${{ inputs.last-good-base-digest || '不明' }}）。ベースが last-good と同じ、または読めないため（原因がベースとは限らない）、保留も自動の戻しもしていません。原因（lockfile・mise 等の変更）を確かめ、人手で last-good へ戻してください（<${{ inputs.runbook-url }}|戻し手順>）。原因がベースと確かめるまで digest は保留しないでください"
-        FAIL_ON_ERROR: 'false'
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+        CUSTOMER: ${{ inputs.customer }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        CHANNEL_KIND: ${{ inputs.channel-kind }}
+      run: >-
+        bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh" --title "$TEXT" --run-url "$RUN_URL"
+        --customer "$CUSTOMER" --environment "$ENVIRONMENT" --channel "$CHANNEL_KIND" --on-failure error
 
     # Decide 自体が異常終了した（判定スクリプトの不在・不正な hold-policy 等）: 保留も戻しもできないので通知する。
     - name: Notify that the hold decision failed
@@ -164,9 +184,13 @@ runs:
       env:
         SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
         TEXT: ":rotating_light: ${{ inputs.label }}: ${{ steps.verify.outputs.result == 'dispatch-failed' && format('verify を起動できませんでした（GitHub API の dispatch 失敗で、イメージ不良の証拠ではない）。戻す前に {0} を手動 dispatch して確かめてください。', inputs.verify-workflow) || '' }}EC2 切替後の verify が ${{ steps.verify.outputs.result || 'failure' }}（ベース ${{ inputs.new-base-digest || '不明' }}）。保留するかの判定に失敗したため、保留も自動の戻しもしていません。人手で last-good へ戻してください（<${{ inputs.runbook-url }}|戻し手順>）"
-        FAIL_ON_ERROR: 'false'
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+        CUSTOMER: ${{ inputs.customer }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        CHANNEL_KIND: ${{ inputs.channel-kind }}
+      run: >-
+        bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh" --title "$TEXT" --run-url "$RUN_URL"
+        --customer "$CUSTOMER" --environment "$ENVIRONMENT" --channel "$CHANNEL_KIND" --on-failure error
 
     # hold が適用中のベースの digest を保留し、切替用 CodeBuild を起動する。切替は「適用中のベースが
     # 保留中なら last-good へ戻す」規則で戻す。その完了まで待って通知する。
@@ -230,6 +254,10 @@ runs:
       env:
         SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
         TEXT: ${{ steps.summary.outputs.msg }}
-        FAIL_ON_ERROR: 'false'
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+        CUSTOMER: ${{ inputs.customer }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        CHANNEL_KIND: ${{ inputs.channel-kind }}
+      run: >-
+        bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh" --title "$TEXT" --run-url "$RUN_URL"
+        --customer "$CUSTOMER" --environment "$ENVIRONMENT" --channel "$CHANNEL_KIND" --on-failure error
