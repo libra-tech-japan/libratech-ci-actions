@@ -637,6 +637,47 @@ run "${LIGHT_BASE[@]}" SECURITY_CHECKS_RESULT="success" LINT_CHECKS_RESULT="canc
 assert_jq "isDailySummary is false" ".isDailySummary" "false"
 assert_jq_grep "headline is light FAILED" ".text" "Light window (static analysis) FAILED"
 
+echo "== Scenario D1: flaky detection window, chain all-green AND test=success — isDetectionSuccess=true =="
+run MODE_LIST="shuffle" RUN_URL="https://example.invalid/run/d1" WINDOW_REPO="acme/widgets" \
+  WINDOW_COMMIT_SHA="cccc0a1b2c3d4e5f6a7b8c9d0e1f2a3b4ccccc" \
+  PREFLIGHT_RESULT="success" CHANGES_RESULT="success" CI_RESULT="success" \
+  DEPLOY_RESULT="success" TEST_RESULT="success"
+assert "exit 0" "[ \"$RC\" -eq 0 ]"
+assert_jq "isDetectionSuccess is true" ".isDetectionSuccess" "true"
+assert_jq "isDailySummary stays false (never silently dropped when no digest webhook)" ".isDailySummary" "false"
+assert_jq_grep "headline is the detection-window informational one" ".text" "Flaky detection window (shuffle) completed — test result: success"
+
+echo "== Scenario D2: flaky detection window, test failure/cancelled/skipped/empty — isDetectionSuccess=false =="
+for tr in failure cancelled skipped ""; do
+  run MODE_LIST="burn-in" RUN_URL="https://example.invalid/run/d2" WINDOW_REPO="acme/widgets" \
+    WINDOW_COMMIT_SHA="cccc0a1b2c3d4e5f6a7b8c9d0e1f2a3b4ccccc" \
+    PREFLIGHT_RESULT="success" CHANGES_RESULT="success" CI_RESULT="success" \
+    DEPLOY_RESULT="success" TEST_RESULT="$tr"
+  assert_jq "isDetectionSuccess is false (test='$tr')" ".isDetectionSuccess" "false"
+done
+
+echo "== Scenario D3: flaky detection window, chain failed (ci cancelled) even with test=success — false =="
+run MODE_LIST="burn-in" RUN_URL="https://example.invalid/run/d3" WINDOW_REPO="acme/widgets" \
+  WINDOW_COMMIT_SHA="cccc0a1b2c3d4e5f6a7b8c9d0e1f2a3b4ccccc" \
+  PREFLIGHT_RESULT="success" CHANGES_RESULT="success" CI_RESULT="cancelled" \
+  DEPLOY_RESULT="success" TEST_RESULT="success"
+assert_jq "isDetectionSuccess is false when the chain was cancelled" ".isDetectionSuccess" "false"
+
+echo "== Scenario D4: flaky detection window all-green but webapi shuffle failed — false =="
+run MODE_LIST="shuffle" RUN_URL="https://example.invalid/run/d4" WINDOW_REPO="acme/widgets" \
+  WINDOW_COMMIT_SHA="cccc0a1b2c3d4e5f6a7b8c9d0e1f2a3b4ccccc" \
+  PREFLIGHT_RESULT="success" CHANGES_RESULT="success" CI_RESULT="success" \
+  DEPLOY_RESULT="success" TEST_RESULT="success" WEBAPI_SHUFFLE_RESULT="failure"
+assert_jq "isDetectionSuccess is false when the webapi shuffle failed" ".isDetectionSuccess" "false"
+
+echo "== Scenario D5: full window all-green — isDetectionSuccess stays false (handled by isDailySummary) =="
+run MODE_LIST="full" RUN_URL="https://example.invalid/run/d5" WINDOW_REPO="acme/widgets" \
+  WINDOW_COMMIT_SHA="cccc0a1b2c3d4e5f6a7b8c9d0e1f2a3b4ccccc" \
+  PREFLIGHT_RESULT="success" CHANGES_RESULT="success" CI_RESULT="success" \
+  DEPLOY_RESULT="success" TEST_RESULT="success"
+assert_jq "isDailySummary is true" ".isDailySummary" "true"
+assert_jq "isDetectionSuccess is false" ".isDetectionSuccess" "false"
+
 echo "== Scenario 8: missing required env (WINDOW_REPO) — usage error, no payload =="
 set +e
 env -i PATH="$PATH" MODE_LIST="full" RUN_URL="https://example.invalid/run/7" \
