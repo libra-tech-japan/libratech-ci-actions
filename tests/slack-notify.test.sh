@@ -185,17 +185,36 @@ assert_eq "exit 1" "$rc" 1
 assert_eq "curl not called" "$(cat "$WORK/fake/calls" 2>/dev/null || echo 0)" 0
 assert_not_contains "log has no webhook path" "$out" "$SECRET_PATH"
 
-echo "== Scenario 11: 引数の誤りは exit 2 =="
-for bad_args in "--title x --channel alerts" "--title x --severity high" "--title x --on-failure ignore" \
-  "--customer acme" "--title x --environment dev" "--title x --link no-equals"; do
+echo "== Scenario 11: 件名が無いなどの誤りは exit 2 =="
+for bad_args in "--title x --on-failure ignore" "--customer acme" "--title x --unknown y" "--title"; do
   rc=0
   # shellcheck disable=SC2086 # 引数の分割はテストの意図どおり
   bash "$SCRIPT" --print $bad_args >/dev/null 2>&1 || rc=$?
   assert_eq "rejects: ${bad_args}" "$rc" 2
 done
-rc=0
-bash "$SCRIPT" --print --customer acme --title $'two\nlines' >/dev/null 2>&1 || rc=$?
-assert_eq "rejects a multi-line title with --customer" "$rc" 2
+
+echo "== Scenario 11b: 飾りの値の誤りは warning を出し、飾りを外して送る =="
+run_fake "ok" --title x --channel alerts --severity critical
+assert_eq "bad channel: exit 0" "$rc" 0
+assert_contains "bad channel: warns" "$out" "::warning::slack-notify: unknown channel: alerts"
+assert_eq "bad channel: sent without mention" "$sent" ':red_circle: x'
+run_fake "ok" --title x --customer acme --severity high
+assert_eq "bad severity: sent without icon" "$sent" '[acme] x'
+assert_contains "bad severity: warns" "$out" "::warning::"
+run_fake "ok" --title x --environment dev
+assert_eq "environment without customer: sent without prefix" "$sent" 'x'
+assert_contains "environment without customer: warns" "$out" "::warning::"
+run_fake "ok" --title x --customer $'ac\nme' --environment dev
+assert_eq "multi-line customer: sent without prefix" "$sent" 'x'
+run_fake "ok" --title x --link no-equals
+assert_eq "link without '=': sent as a plain line" "$sent" $'x\nno-equals'
+assert_contains "link without '=': warns" "$out" "::warning::"
+
+echo "== Scenario 11c: 複数行の件名 =="
+run_fake "ok" --title $'line1\nline2' --run-url 'https://example.invalid/run/9'
+assert_eq "no customer: run URL at the very end (v0.1.0)" "$sent" $'line1\nline2 https://example.invalid/run/9'
+run_fake "ok" --title $'line1\nline2' --customer acme --run-url 'https://example.invalid/run/9'
+assert_eq "customer: prefix only on the first line" "$sent" $'[acme] line1\nline2\nrun: https://example.invalid/run/9'
 
 echo "== Scenario 12: 本物の curl で接続を拒否されても URL を出さない（xtrace 付きでも）=="
 REAL_URL="http://127.0.0.1:1/services/TESTONLY/${SECRET_PATH}"
@@ -204,6 +223,29 @@ out="$(SLACK_WEBHOOK_URL="$REAL_URL" bash -x "$SCRIPT" --title x 2>&1)" || rc=$?
 assert_eq "exit 1" "$rc" 1
 assert_contains "reports a curl error" "$out" "::error::Slack notification failed to send (curl exit="
 assert_not_contains "log has no webhook path" "$out" "$SECRET_PATH"
+
+echo "== Scenario 13: 本物の curl でローカルの受け口へ送れる（-K - と --data-binary の組）=="
+if command -v python3 >/dev/null 2>&1; then
+  python3 -I "$ROOT/tests/fixtures/slack-webhook-receiver.py" "$WORK/port" "$WORK/received" &
+  server_pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+    [ -s "$WORK/port" ] && break
+    sleep 0.2
+  done
+  rc=0
+  out="$(SLACK_WEBHOOK_URL="http://127.0.0.1:$(cat "$WORK/port")/services/TESTONLY/${SECRET_PATH}" \
+    bash "$SCRIPT" --customer acme --title $'日本語の件名\n2 行目' \
+    --link 'run=https://example.invalid/run?a=b&c=d' 2>&1)" || rc=$?
+  wait "$server_pid" 2>/dev/null
+  assert_eq "exit 0" "$rc" 0
+  assert_eq "request path is the webhook path" "$(sed -n 1p "$WORK/received")" "/services/TESTONLY/${SECRET_PATH}"
+  assert_eq "content type is JSON" "$(sed -n 2p "$WORK/received")" "application/json"
+  assert_eq "body text arrives intact" "$(sed -n '3,$p' "$WORK/received" | jq -r .text)" \
+    $'[acme] 日本語の件名\n2 行目\nrun: https://example.invalid/run?a=b&c=d'
+  assert_not_contains "log has no webhook path" "$out" "$SECRET_PATH"
+else
+  bad "python3 is required for the real-curl success scenario"
+fi
 
 echo
 echo "slack-notify: ${PASS} passed, ${FAIL} failed"

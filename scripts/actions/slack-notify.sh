@@ -4,8 +4,8 @@
 # notify-window-slack-result・notify-lockfile-drift・notify-unverified-merges）はすべてこれを呼ぶ。
 #
 # 本文の書式とチャンネルの種別は、通知の設計（「共通の送信モジュール」の節）に合わせる。
-# TypeScript 版の formatSlackText と同じ出力になることを tests/fixtures/slack-notify-format-examples.json
-# の入出力の例で確かめる（書式を変えるときは両方と例を同時に直す）。
+# 入出力の例は tests/fixtures/slack-notify-format-examples.json。TypeScript 版の formatSlackText も
+# 同じ形（notice → text）の例で試す。書式を変えるときは両方と例を同時に直す。
 #
 #   [<顧客>/<環境>] <印> <件名> <メンション>
 #   <行 1>
@@ -20,8 +20,8 @@
 #
 # - 値が空の任意引数は、渡さなかったのと同じに扱う（action.yml から入力をそのまま渡せるように）。
 # - --customer を省くと先頭の [顧客] を付けない（v0.1.0 までの本文と同じ。既存の呼び出し側を壊さない）。
-#   このとき --run-url は件名の末尾に空白区切りで付く。--customer があれば「run: <URL>」の行になる。
-# - --payload-file は組み立て済みの payload の .text の 1 行目に、上の書式の先頭とメンションを足して送る。
+#   このとき --run-url は件名（複数行なら全体）の末尾に空白区切りで付く。--customer があれば「run: <URL>」の行になる。
+# - --payload-file の .text や複数行の件名は、1 行目にだけ上の書式の先頭・印・メンションを足して送る。
 # - --severity を渡したときだけ印を付ける。--channel と --severity が揃ったときだけメンションを付ける
 #   （incident は critical で <!channel>、billing は critical と warning で <!here>、ci と digest は付けない）。
 # - webhook は環境変数 SLACK_WEBHOOK_URL でだけ受ける。空なら送らずに exit 0。
@@ -29,7 +29,9 @@
 #   curl の終了コードと HTTP ステータスだけを出す（tests/slack-notify.test.sh で確かめる）。
 # - HTTP 429 は 1 回だけ待って送り直す（待ち秒は SLACK_NOTIFY_RETRY_WAIT_SECONDS、既定 1）。
 # - 送信の失敗: --on-failure fail（既定）は ::error:: を出して exit 1、error は ::error:: だけ、
-#   warning は ::warning:: だけを出して exit 0。引数の誤りは常に exit 2。
+#   warning は ::warning:: だけを出して exit 0。
+# - 飾り（--channel・--severity・--customer・--environment・--link の形）の値の誤りは warning を出し、
+#   その飾りを外して送る（設定の誤りで通知そのものを消さない）。件名が無いなどの誤りは exit 2。
 set -uo pipefail
 set +x # 呼び出し側が xtrace を有効にしていても、webhook を展開した行を出さない。
 
@@ -68,16 +70,31 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$channel" in '' | incident | billing | ci | digest) ;; *) usage "unknown channel: ${channel}" ;; esac
-case "$severity" in '' | critical | warning | info) ;; *) usage "unknown severity: ${severity}" ;; esac
 case "$on_failure" in fail | error | warning) ;; *) usage "unknown on-failure: ${on_failure}" ;; esac
 
-single_line() {
-  case "$2" in *$'\n'* | *$'\r'*) usage "$1 に改行を含められません" ;; esac
+# 先頭・印・メンション（飾り）の値の誤りでは通知を止めない。warning を出し、その飾りを外して送る。
+degrade() {
+  echo "::warning::slack-notify: $1" >&2
 }
-single_line customer "$customer"
-single_line environment "$environment"
-[ -z "$environment" ] || [ -n "$customer" ] || usage "--environment は --customer と一緒に渡してください"
+case "$channel" in '' | incident | billing | ci | digest) ;; *)
+  degrade "unknown channel: ${channel}（メンションを付けずに送ります）"
+  channel=""
+  ;;
+esac
+case "$severity" in '' | critical | warning | info) ;; *)
+  degrade "unknown severity: ${severity}（印を付けずに送ります）"
+  severity=""
+  ;;
+esac
+case "${customer}${environment}" in *$'\n'* | *$'\r'*)
+  degrade "customer・environment に改行を含められません（[顧客/環境] を付けずに送ります）"
+  customer="" environment=""
+  ;;
+esac
+if [ -n "$environment" ] && [ -z "$customer" ]; then
+  degrade "--environment は --customer と一緒に渡してください（環境を付けずに送ります）"
+  environment=""
+fi
 
 if [ -n "$payload_file" ]; then
   [ -z "$title" ] && [ ${#lines[@]} -eq 0 ] && [ ${#links[@]} -eq 0 ] && [ -z "$run_url" ] \
@@ -87,7 +104,6 @@ if [ -n "$payload_file" ]; then
   [ -n "$title" ] || usage "payload の .text が空です"
 else
   [ -n "$title" ] || usage "--title は必須です"
-  [ -z "$customer" ] || single_line title "$title"
 fi
 
 # --- 本文を組み立てる ---------------------------------------------------------
@@ -104,12 +120,17 @@ elif [ "$channel" = billing ] && { [ "$severity" = critical ] || [ "$severity" =
   mention="<!here>"
 fi
 
-# 1 行目（件名）と 2 行目以降に分ける。--payload-file の .text は複数行のことがある。
+if [ -n "$run_url" ]; then
+  if [ -n "$customer" ]; then
+    links+=("run=${run_url}")
+  else
+    # v0.1.0 の本文（"${TEXT} ${RUN_URL}"）と同じ。複数行の件名でも本文全体の末尾に付ける。
+    title="${title} ${run_url}"
+  fi
+fi
+# 1 行目と 2 行目以降に分け、1 行目にだけ先頭・印・メンションを付ける（--payload-file や複数行の件名）。
 first="${title%%$'\n'*}"
 rest="${title#"$first"}"
-if [ -z "$customer" ] && [ -n "$run_url" ]; then
-  first="${first} ${run_url}"
-fi
 head=""
 [ -z "$customer" ] || head="[${customer}${environment:+/${environment}}]"
 for part in "$icon" "$first" "$mention"; do
@@ -120,10 +141,14 @@ text="${head}${rest}"
 for l in ${lines[@]+"${lines[@]}"}; do
   text="${text}"$'\n'"${l}"
 done
-[ -z "$customer" ] || [ -z "$run_url" ] || links+=("run=${run_url}")
 for l in ${links[@]+"${links[@]}"}; do
-  case "$l" in *=*) ;; *) usage "--link は <ラベル>=<URL> の形で渡してください" ;; esac
-  text="${text}"$'\n'"${l%%=*}: ${l#*=}"
+  case "$l" in
+    *=*) text="${text}"$'\n'"${l%%=*}: ${l#*=}" ;;
+    *)
+      degrade "--link は <ラベル>=<URL> の形で渡してください（そのまま 1 行として送ります）"
+      text="${text}"$'\n'"${l}"
+      ;;
+  esac
 done
 
 if [ "$print_only" = true ]; then
