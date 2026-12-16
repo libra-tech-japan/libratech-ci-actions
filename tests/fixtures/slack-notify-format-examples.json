@@ -1,0 +1,72 @@
+[
+  {
+    "name": "incident の critical は <!channel> を 1 行目の末尾に付ける",
+    "notice": {
+      "channel": "incident",
+      "severity": "critical",
+      "customer": "acme",
+      "environment": "prod",
+      "title": "API の 5xx が閾値を超えました",
+      "lines": ["alarm: acme-prod-api-5xx"],
+      "links": [{ "label": "dashboard", "url": "https://example.invalid/dashboard" }]
+    },
+    "text": "[acme/prod] :red_circle: API の 5xx が閾値を超えました <!channel>\nalarm: acme-prod-api-5xx\ndashboard: https://example.invalid/dashboard"
+  },
+  {
+    "name": "incident の warning はメンションを付けない",
+    "notice": {
+      "channel": "incident",
+      "severity": "warning",
+      "customer": "acme",
+      "environment": "dev",
+      "title": "dev のアラームが ALARM になりました"
+    },
+    "text": "[acme/dev] :large_orange_circle: dev のアラームが ALARM になりました"
+  },
+  {
+    "name": "billing の warning は <!here> を付ける（環境なし）",
+    "notice": {
+      "channel": "billing",
+      "severity": "warning",
+      "customer": "libratech",
+      "title": "月の予算の 80% を超える見込みです"
+    },
+    "text": "[libratech] :large_orange_circle: 月の予算の 80% を超える見込みです <!here>"
+  },
+  {
+    "name": "billing の info はメンションを付けない",
+    "notice": {
+      "channel": "billing",
+      "severity": "info",
+      "customer": "libratech",
+      "title": "予算の超過が解消しました"
+    },
+    "text": "[libratech] :large_green_circle: 予算の超過が解消しました"
+  },
+  {
+    "name": "ci の critical でもメンションを付けない。行とリンクは順に並べる",
+    "notice": {
+      "channel": "ci",
+      "severity": "critical",
+      "customer": "acme",
+      "environment": "dev",
+      "title": "nightly の窓が失敗しました",
+      "lines": ["validate: failure", "<https://example.invalid/run/1|run を開く>"],
+      "links": [
+        { "label": "run", "url": "https://example.invalid/run/1" },
+        { "label": "runbook", "url": "https://example.invalid/runbook?a=b" }
+      ]
+    },
+    "text": "[acme/dev] :red_circle: nightly の窓が失敗しました\nvalidate: failure\n<https://example.invalid/run/1|run を開く>\nrun: https://example.invalid/run/1\nrunbook: https://example.invalid/runbook?a=b"
+  },
+  {
+    "name": "digest の info",
+    "notice": {
+      "channel": "digest",
+      "severity": "info",
+      "customer": "libratech",
+      "title": "昨日の費用の要約"
+    },
+    "text": "[libratech] :large_green_circle: 昨日の費用の要約"
+  }
+]

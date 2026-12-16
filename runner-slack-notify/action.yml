@@ -1,7 +1,7 @@
 name: Notify Slack (runner image)
 description: >-
   ランナーのイメージ切替の通知を Slack の webhook へ送る。本文の末尾に run の URL を付ける。webhook が未設定なら何もしない。送信失敗は fail-on-error=true なら step を失敗させ、
-  false なら ::error:: だけを出す。
+  false なら ::error:: だけを出す。customer を渡すと本文の先頭に [顧客/環境] を付ける（省けば v0.1.0 と同じ本文）。
 inputs:
   webhook-url:
     description: 'Slack の Incoming Webhook URL（secrets から渡す。空なら送らない）'
@@ -13,6 +13,22 @@ inputs:
     description: '送信失敗で step を失敗させるか（true / false）'
     required: false
     default: 'true'
+  customer:
+    description: '本文の先頭の [顧客] に出す顧客のキー（空なら付けない）'
+    required: false
+    default: ''
+  environment:
+    description: '[顧客/環境] の環境名（customer と一緒に使う。空なら省く）'
+    required: false
+    default: ''
+  channel-kind:
+    description: 'webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし）'
+    required: false
+    default: ''
+  severity:
+    description: '重大度（critical / warning / info。渡すと件名の前に印を付ける。空なら付けない）'
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -25,5 +41,14 @@ runs:
         SLACK_WEBHOOK_URL: ${{ inputs.webhook-url }}
         TEXT: ${{ inputs.text }}
         FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        CUSTOMER: ${{ inputs.customer }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        CHANNEL_KIND: ${{ inputs.channel-kind }}
+        SEVERITY: ${{ inputs.severity }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh"
+      run: |
+        on_failure=error
+        [ "$FAIL_ON_ERROR" = true ] && on_failure=fail
+        bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh" --title "$TEXT" --run-url "$RUN_URL" \
+          --customer "$CUSTOMER" --environment "$ENVIRONMENT" --channel "$CHANNEL_KIND" --severity "$SEVERITY" \
+          --on-failure "$on_failure"

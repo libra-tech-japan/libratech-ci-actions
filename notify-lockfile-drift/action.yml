@@ -18,6 +18,18 @@ inputs:
     description: この ref の実行でだけ送る
     required: false
     default: refs/heads/dev
+  customer:
+    description: '本文の先頭の [顧客] に出す顧客のキー（空なら付けない）'
+    required: false
+    default: ''
+  environment:
+    description: '[顧客/環境] の環境名（customer と一緒に使う。空なら省く）'
+    required: false
+    default: ''
+  channel-kind:
+    description: 'webhook のチャンネルの種別（incident / billing / ci / digest。メンションの規則に使う。空ならメンションなし）'
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -34,9 +46,13 @@ runs:
         SERVER_URL: ${{ github.server_url }}
         REBUILD_WORKFLOW: ${{ inputs.rebuild-workflow }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        CUSTOMER: ${{ inputs.customer }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        CHANNEL_KIND: ${{ inputs.channel-kind }}
       run: |
-        payload="$(node "$GITHUB_ACTION_PATH/../scripts/ci-runner/lockfile-drift.mjs" payload)"
-        if ! curl -sS --max-time 10 -X POST -H 'Content-Type: application/json' \
-            -d "${payload}" "${SLACK_WEBHOOK_URL}" > /dev/null; then
-          echo "::warning::lockfile drift Slack notification delivery failed"
-        fi
+        payload_file="$(mktemp)"
+        node "$GITHUB_ACTION_PATH/../scripts/ci-runner/lockfile-drift.mjs" payload > "$payload_file"
+        # 送信の失敗・引数の誤りは warning だけ（窓の結果を変えない）。
+        bash "$GITHUB_ACTION_PATH/../scripts/actions/slack-notify.sh" --payload-file "$payload_file" \
+          --customer "$CUSTOMER" --environment "$ENVIRONMENT" --channel "$CHANNEL_KIND" --on-failure warning \
+          || echo "::warning::slack-notify.sh exited non-zero; window result is unaffected"
