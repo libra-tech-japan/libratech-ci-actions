@@ -98,7 +98,7 @@ runs:
         fi
         [ "$RESULT" = success ]
 
-    - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
       id: aws
       if: ${{ success() || failure() }}
       with:
