@@ -1,5 +1,5 @@
 name: Setup toolchain (mise)
-description: Install Node.js and pnpm from mise.toml
+description: Install Node.js and pnpm (or the tools given in inputs.tools) from mise.toml
 
 inputs:
   mise-cache:
@@ -11,6 +11,14 @@ inputs:
       焼き込みが無く node と pnpm だけで足りる Lambda ランナーのジョブ用（毎回取得する）。
       install は node と pnpm に絞って残すため、イメージが古く mise.toml とずれても不足分だけ取得して動く。
       セルフホストイメージの PATH は焼いた実体の固定パス（/opt/toolchain/bin・/opt/toolchain/node/bin）で、シムは mise-action が PATH 先頭へ足す。
+  tools:
+    required: false
+    default: ''
+    description: >-
+      入れるツールを空白区切りで絞る（例: 'aqua:aquasecurity/trivy'）。空なら従来どおり（mise-cache 'true' は mise.toml の全ツール、
+      'false' は node と pnpm）。指定したときは mise-cache の値によらず `mise install --locked <tools>` にする。
+      どのツールも mise.toml と mise.lock に置いておくこと（--locked と MISE_SAFE=1 は外さない）。
+      node・pnpm の版の表示は、ここに node・pnpm を含めたときだけ行う。
 
 runs:
   using: composite
@@ -22,8 +30,15 @@ runs:
     - name: Enable mise safe mode
       id: mise-safe
       shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
       run: |
         set -euo pipefail
+        # tools は mise-action の install_args へそのまま渡るので、ツール指定に使う文字だけを受け付ける。
+        if [[ ! "$TOOLS" =~ ^[A-Za-z0-9:@/._[:space:]-]*$ ]]; then
+          echo "::error::tools に使えない文字がある（'${TOOLS}'）"
+          exit 1
+        fi
         if [ ! -f mise.lock ]; then
           echo "::error::mise.lock が無いため --locked で導入できない"
           exit 1
@@ -128,7 +143,8 @@ runs:
         # （aws-cli 等）を毎 run 取得すると aqua の GitHub API レート制限で落ちうるため。
         # --locked は明示する。mise-action の自動付与は `mise install --help` の照合が外れると黙って付かず、
         # 復元した downloads-cas の照合はこのフラグに依存するため。
-        install_args: ${{ inputs.mise-cache == 'false' && '--locked node pnpm' || '--locked' }}
+        # tools を指定したときは、mise-cache によらずそのツールだけを入れる。
+        install_args: ${{ inputs.tools != '' && format('--locked {0}', inputs.tools) || (inputs.mise-cache == 'false' && '--locked node pnpm' || '--locked') }}
         cache: false
 
     # 導入に失敗した run はここへ来ないので、照合を通った取得物だけを保存する。
@@ -139,8 +155,22 @@ runs:
         path: ~/.cache/mise/downloads-cas
         key: ${{ steps.mise-downloads.outputs.cache-primary-key }}
 
+    # tools を指定したときは、そこに含めた node・pnpm だけを表示する（Trivy だけを入れるジョブでは node が無い）。
     - name: Verify toolchain versions
       shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
       run: |
-        node -v
-        pnpm -v
+        set -euo pipefail
+        if [ -z "$TOOLS" ]; then
+          node -v
+          pnpm -v
+          exit 0
+        fi
+        read -r -a tools <<< "$TOOLS"
+        for t in "${tools[@]}"; do
+          case "${t%%@*}" in
+            node) node -v ;;
+            pnpm) pnpm -v ;;
+          esac
+        done
