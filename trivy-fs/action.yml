@@ -1,0 +1,46 @@
+name: Trivy filesystem scan
+description: >-
+  setup-toolchain（tools に aqua:aquasecurity/trivy）で入れた trivy で、lockfile の依存脆弱性を調べる。
+  指定した重大度以上が見つかれば失敗する。Trivy の取得と版の固定はしない（呼び出し側の mise.toml・mise.lock が持つ）。
+
+inputs:
+  severity:
+    required: false
+    default: 'HIGH,CRITICAL'
+    description: 失敗にする重大度（カンマ区切り。UNKNOWN / LOW / MEDIUM / HIGH / CRITICAL）
+  working-directory:
+    required: false
+    default: '.'
+    description: 調べるディレクトリ（ワークスペースからの相対パス）
+
+runs:
+  using: composite
+  steps:
+    # リポジトリ直下（GITHUB_WORKSPACE）の .trivyignore は、あるときだけ --ignorefile で渡す。
+    # 脆弱性 DB の取得に GITHUB_TOKEN を使わせたいときは、呼び出し側の step の env で渡す。
+    - name: Trivy vulnerability scan
+      shell: bash
+      env:
+        SEVERITY: ${{ inputs.severity }}
+        TARGET: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        if ! command -v trivy >/dev/null 2>&1; then
+          echo "::error::trivy が PATH に無い。mise.toml と mise.lock に aqua:aquasecurity/trivy を置き、先に setup-toolchain を tools: aqua:aquasecurity/trivy で呼ぶ"
+          exit 1
+        fi
+        level='(UNKNOWN|LOW|MEDIUM|HIGH|CRITICAL)'
+        if [[ ! "$SEVERITY" =~ ^${level}(,${level})*$ ]]; then
+          echo "::error::severity を読めない（'${SEVERITY}'）"
+          exit 1
+        fi
+        if [ ! -d "$TARGET" ]; then
+          echo "::error::working-directory が無い（'${TARGET}'）"
+          exit 1
+        fi
+        args=(fs --scanners vuln --severity "$SEVERITY" --exit-code 1 --skip-dirs '**/node_modules')
+        if [ -f "${GITHUB_WORKSPACE}/.trivyignore" ]; then
+          args+=(--ignorefile "${GITHUB_WORKSPACE}/.trivyignore")
+        fi
+        trivy --version
+        trivy "${args[@]}" "$TARGET"

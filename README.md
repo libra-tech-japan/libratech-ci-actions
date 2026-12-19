@@ -1,6 +1,6 @@
 # libratech-ci-actions
 
-GitHub Actions の composite action 集です。CodeBuild のランナー切替・Slack 通知・CI の窓（定時実行）の判定・pnpm と turbo のキャッシュ・ツールチェーンの準備を扱います。
+GitHub Actions の composite action 集です。CodeBuild のランナー切替・Slack 通知・CI の窓（定時実行）の判定・pnpm と turbo のキャッシュ・ツールチェーンの準備・依存脆弱性スキャンを扱います。
 
 ## 使い方
 
@@ -22,6 +22,31 @@ jobs:
 
 - 呼び出し側は checkout を先に済ませてください。各アクションは呼び出し側のワークスペース（`pnpm-lock.yaml`・`mise.toml`・`mise.lock`・`.github/ci-cadence.yaml`・git の履歴）を読みます。
 - 秘密（Slack の webhook など）は `secrets` から `with:` か `env:` で渡します。本リポジトリに既定値として置きません。
+
+### 依存脆弱性スキャン（Trivy）
+
+Trivy の版は呼び出し側の `mise.toml` と `mise.lock` が持ちます（`"aqua:aquasecurity/trivy" = "<版>"`。`mise lock --platform linux-x64` でチェックサムを書く）。`setup-toolchain` の `tools` で Trivy だけを `--locked` で入れ、`trivy-fs` で実行します。`trivy-fs` は Trivy を取得しません。
+
+```yaml
+jobs:
+  trivy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@<SHA>  # <タグ>
+        with:
+          persist-credentials: false
+      - uses: libra-tech-japan/libratech-ci-actions/setup-toolchain@<SHA>  # <タグ>
+        with:
+          tools: aqua:aquasecurity/trivy
+      - uses: libra-tech-japan/libratech-ci-actions/trivy-fs@<SHA>  # <タグ>
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+```
+
+- 既定では HIGH と CRITICAL が 1 件でもあれば失敗します（`trivy fs --scanners vuln --exit-code 1`。`node_modules` は飛ばす）。
+- 抑止する CVE はリポジトリ直下の `.trivyignore` に理由付きで書きます。ファイルがあるときだけ使います。
 
 ## アクション同士の呼び出しと同梱スクリプト
 
@@ -57,6 +82,7 @@ Slack へ送るアクションは、入力 `customer`（と `environment`）を�
 | resolve-window-last-green-sha | `actions: read` | - |
 | resolve-window-cadence | - | ワークスペースに `.github/ci-cadence.yaml`（`level:` に lean / standard / release）。窓ごとの曜日はスクリプトに固定 |
 | setup-toolchain | - | ワークスペースに `mise.toml` と `mise.lock`（無ければ失敗する） |
+| trivy-fs | - | PATH に `trivy`（先に `setup-toolchain` を `tools: aqua:aquasecurity/trivy` で呼ぶ） |
 | framework-registry-login | `id-token: write` | - |
 | window-deadman-heartbeat | `id-token: write` | aws CLI |
 | runner-verify-and-recover | `actions: write`・`id-token: write` | aws CLI。`verify-workflow` のワークフローが `correlation_id` 入力を受けて run の表示名の末尾に付けること |
@@ -290,11 +316,21 @@ turbo cache と pnpm store cache を Actions cache へ保存する（restore-pnp
 
 ### setup-toolchain
 
-Install Node.js and pnpm from mise.toml
+Install Node.js and pnpm (or the tools given in inputs.tools) from mise.toml
 
 | 入力 | 必須 | 既定値 | 説明 |
 | --- | --- | --- | --- |
 | `mise-cache` | いいえ | `true` | 'false' で mise の Actions cache（restore/save）を使わず、node と pnpm だけを入れる。node/pnpm を焼き込んだ セルフホストイメージ（MISE_DATA_DIR=/opt/mise）で走るジョブ用と、 焼き込みが無く node と pnpm だけで足りる Lambda ランナーのジョブ用（毎回取得する）。 install は node と pnpm に絞って残すため、イメージが古く mise.toml とずれても不足分だけ取得して動く。 セルフホストイメージの PATH は焼いた実体の固定パス（/opt/toolchain/bin・/opt/toolchain/node/bin）で、シムは mise-action が PATH 先頭へ足す。 |
+| `tools` | いいえ | （空） | 入れるツールを空白区切りで絞る（例: 'aqua:aquasecurity/trivy'）。空なら従来どおり（mise-cache 'true' は mise.toml の全ツール、 'false' は node と pnpm）。指定したときは mise-cache の値によらず `mise install --locked <tools>` にする。 どのツールも mise.toml と mise.lock に置いておくこと（--locked と MISE_SAFE=1 は外さない）。 node・pnpm の版の表示は、ここに node・pnpm を含めたときだけ行う。 |
+
+### trivy-fs
+
+setup-toolchain（tools に aqua:aquasecurity/trivy）で入れた trivy で、lockfile の依存脆弱性を調べる。 指定した重大度以上が見つかれば失敗する。Trivy の取得と版の固定はしない（呼び出し側の mise.toml・mise.lock が持つ）。
+
+| 入力 | 必須 | 既定値 | 説明 |
+| --- | --- | --- | --- |
+| `severity` | いいえ | `HIGH,CRITICAL` | 失敗にする重大度（カンマ区切り。UNKNOWN / LOW / MEDIUM / HIGH / CRITICAL） |
+| `working-directory` | いいえ | `.` | 調べるディレクトリ（ワークスペースからの相対パス） |
 
 ### window-deadman-heartbeat
 
