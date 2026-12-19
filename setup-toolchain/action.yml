@@ -150,7 +150,7 @@ runs:
     # 導入に失敗した run はここへ来ないので、照合を通った取得物だけを保存する。
     - name: Save mise downloads
       if: inputs.mise-cache == 'true' && github.event_name != 'pull_request' && steps.mise-downloads.outputs.cache-hit != 'true'
-      uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
       with:
         path: ~/.cache/mise/downloads-cas
         key: ${{ steps.mise-downloads.outputs.cache-primary-key }}
