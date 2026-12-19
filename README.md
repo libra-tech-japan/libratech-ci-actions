@@ -14,8 +14,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@<SHA>  # <タグ>
-      - uses: libra-tech-japan/libratech-ci-actions/setup-toolchain@<SHA>  # <タグ>
-      - uses: libra-tech-japan/libratech-ci-actions/resolve-window-cadence@<SHA>  # <タグ>
+      - uses: libratech-lab-japan/ci-actions/setup-toolchain@<SHA>  # <タグ>
+      - uses: libratech-lab-japan/ci-actions/resolve-window-cadence@<SHA>  # <タグ>
         with:
           window-name: nightly-full
 ```
@@ -37,10 +37,10 @@ jobs:
       - uses: actions/checkout@<SHA>  # <タグ>
         with:
           persist-credentials: false
-      - uses: libra-tech-japan/libratech-ci-actions/setup-toolchain@<SHA>  # <タグ>
+      - uses: libratech-lab-japan/ci-actions/setup-toolchain@<SHA>  # <タグ>
         with:
           tools: aqua:aquasecurity/trivy
-      - uses: libra-tech-japan/libratech-ci-actions/trivy-fs@<SHA>  # <タグ>
+      - uses: libratech-lab-japan/ci-actions/trivy-fs@<SHA>  # <タグ>
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -52,7 +52,7 @@ jobs:
 
 composite action の step に書いた `uses: ./path` は、アクションのリポジトリではなく呼び出し側のワークスペース（`GITHUB_WORKSPACE`）から解決されます。そのため、同じリポジトリの別アクションを `./...` で呼ぶ形は、本リポジトリを外から呼ぶと動きません。
 
-完全修飾の自己参照（`libra-tech-japan/libratech-ci-actions/<action>@<SHA>`）は、呼び出し側が固定した SHA と別の版を呼ぶことになるため採りません。呼び出し側のワークスペースへアクションを複製する方式も、呼び出し側のファイルを汚すため採りません。
+完全修飾の自己参照（`libratech-lab-japan/ci-actions/<action>@<SHA>`）は、呼び出し側が固定した SHA と別の版を呼ぶことになるため採りません。呼び出し側のワークスペースへアクションを複製する方式も、呼び出し側のファイルを汚すため採りません。
 
 本リポジトリでは、他のアクションからも使う処理を `scripts/` のスクリプトに置き、各 step から `bash "$GITHUB_ACTION_PATH/../scripts/..."` で呼びます。`GITHUB_ACTION_PATH` はランナーが composite action の各 step に渡す環境変数で、呼び出し側が固定した SHA のアクションのディレクトリを指します（container job ではコンテナ内のパスに変換されます）。同梱スクリプトも同じ版になります。式の `github.action_path` は container job でホスト側のパスのままになることがあるため使いません。
 
