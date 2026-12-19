@@ -38,7 +38,7 @@ runs:
       if: ${{ steps.determine-schedule.outputs.is-schedule == 'true' }}
       continue-on-error: true
       id: configure-heartbeat-aws-credentials
-      uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+      uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
       with:
         role-to-assume: arn:aws:iam::${{ inputs.aws-account-id }}:role/${{ inputs.role-name }}
         aws-region: ${{ inputs.aws-region }}
